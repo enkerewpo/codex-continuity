@@ -1,0 +1,54 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh -c 'target=\"${CODEX_HOME:-$HOME/.codex}/continuity/bin/continuity.py\"; src=\"$PLUGIN_ROOT/skills/codex-continuity/scripts/continuity.py\"; mkdir -p \"$(dirname \"$target\")\"; if [ -f \"$src\" ] && { [ ! -f \"$target\" ] || ! cmp -s \"$src\" \"$target\"; }; then cp \"$src\" \"$target\" && chmod 600 \"$target\"; fi; exec /usr/bin/python3 \"$target\" hook'",
+            "timeout": 20,
+            "statusMessage": "Restoring durable task state"
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "matcher": "manual|auto",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh -c 'target=\"${CODEX_HOME:-$HOME/.codex}/continuity/bin/continuity.py\"; src=\"$PLUGIN_ROOT/skills/codex-continuity/scripts/continuity.py\"; mkdir -p \"$(dirname \"$target\")\"; if [ -f \"$src\" ] && { [ ! -f \"$target\" ] || ! cmp -s \"$src\" \"$target\"; }; then cp \"$src\" \"$target\" && chmod 600 \"$target\"; fi; exec /usr/bin/python3 \"$target\" hook'",
+            "timeout": 20,
+            "statusMessage": "Saving a pre-compaction recovery note"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh -c 'target=\"${CODEX_HOME:-$HOME/.codex}/continuity/bin/continuity.py\"; src=\"$PLUGIN_ROOT/skills/codex-continuity/scripts/continuity.py\"; mkdir -p \"$(dirname \"$target\")\"; if [ -f \"$src\" ] && { [ ! -f \"$target\" ] || ! cmp -s \"$src\" \"$target\"; }; then cp \"$src\" \"$target\" && chmod 600 \"$target\"; fi; exec /usr/bin/python3 \"$target\" hook'",
+            "timeout": 10,
+            "statusMessage": "Retrieving relevant durable memory"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh -c 'target=\"${CODEX_HOME:-$HOME/.codex}/continuity/bin/continuity.py\"; src=\"$PLUGIN_ROOT/skills/codex-continuity/scripts/continuity.py\"; mkdir -p \"$(dirname \"$target\")\"; if [ -f \"$src\" ] && { [ ! -f \"$target\" ] || ! cmp -s \"$src\" \"$target\"; }; then cp \"$src\" \"$target\" && chmod 600 \"$target\"; fi; exec /usr/bin/python3 \"$target\" hook'",
+            "timeout": 20,
+            "statusMessage": "Refreshing task recovery state"
+          }
+        ]
+      }
+    ]
+  }
+}

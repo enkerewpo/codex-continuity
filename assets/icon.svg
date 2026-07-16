@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">Codex Continuity</title>
+  <desc id="desc">An interlocking continuity loop on a dark blue field.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#091A38"/>
+      <stop offset="1" stop-color="#123E62"/>
+    </linearGradient>
+    <linearGradient id="loop" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#70F2D2"/>
+      <stop offset="1" stop-color="#7CA8FF"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="224" fill="url(#bg)"/>
+  <path d="M512 512c-73-121-137-182-233-182-113 0-199 78-199 182s86 182 199 182c96 0 160-61 233-182 73-121 137-182 233-182 113 0 199 78 199 182s-86 182-199 182c-96 0-160-61-233-182Z" fill="none" stroke="url(#loop)" stroke-width="82" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="512" cy="512" r="34" fill="#F5FBFF"/>
+</svg>

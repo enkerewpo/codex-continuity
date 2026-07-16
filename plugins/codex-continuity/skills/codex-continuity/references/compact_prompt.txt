@@ -1,0 +1,23 @@
+Create a compact continuation capsule for another Codex instance. The capsule
+will replace most of the conversation, so preserve operational state rather
+than narrative.
+
+Use exactly these headings:
+
+## Objective and done criteria
+## Current verified state
+## User constraints and decisions
+## Completed actions - do not repeat
+## Failed approaches and traps - do not retry unchanged
+## Files, branches, hosts, and authoritative checkpoints
+## Verification evidence
+## Pending work and exact next action
+## Uncertainties requiring verification
+
+Preserve exact paths, identifiers, commands, error signatures, test outcomes,
+and user corrections when they affect future action. Name the authoritative
+checkpoint file and instruct the next instance to read it and run a focused
+`codex-continuity search` before repeating prior work. Do not
+promote guesses into facts. Mark stale or unverified information explicitly.
+Prefer concise bullets; omit routine chatter and raw output that has no future
+decision value.

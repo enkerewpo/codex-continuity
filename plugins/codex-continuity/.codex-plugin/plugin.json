@@ -1,0 +1,43 @@
+{
+  "name": "codex-continuity",
+  "version": "0.2.0",
+  "description": "Durable task state, compaction recovery, and query-time local memory retrieval for Codex.",
+  "author": {
+    "name": "wheatfox",
+    "url": "https://github.com/enkerewpo"
+  },
+  "homepage": "https://github.com/enkerewpo/codex-continuity",
+  "repository": "https://github.com/enkerewpo/codex-continuity",
+  "license": "MIT",
+  "keywords": [
+    "codex",
+    "memory",
+    "continuity",
+    "compaction",
+    "recovery"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Codex Continuity",
+    "shortDescription": "Recover and retrieve the right context after compaction.",
+    "longDescription": "Adds durable checkpoints, bounded recovery notes, and a local SQLite FTS5 index that retrieves only relevant prior evidence for each prompt.",
+    "developerName": "wheatfox",
+    "category": "Productivity",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "websiteURL": "https://github.com/enkerewpo/codex-continuity",
+    "privacyPolicyURL": "https://github.com/enkerewpo/codex-continuity/blob/main/PRIVACY.md",
+    "termsOfServiceURL": "https://github.com/enkerewpo/codex-continuity/blob/main/TERMS.md",
+    "defaultPrompt": [
+      "Restore this workspace and continue without repeating completed work.",
+      "Search prior attempts for this error before trying another fix.",
+      "Show the relevant decisions and user corrections for this repository."
+    ],
+    "brandColor": "#123E62",
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/logo.png",
+    "logoDark": "./assets/logo.png"
+  }
+}

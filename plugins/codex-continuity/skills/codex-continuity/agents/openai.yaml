@@ -1,0 +1,4 @@
+interface:
+  display_name: "Codex Continuity"
+  short_description: "Preserve and retrieve state across compaction"
+  default_prompt: "Use $codex-continuity to restore durable task state and retrieve relevant prior evidence without repeating completed work."
