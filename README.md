@@ -11,8 +11,19 @@ runtime.
 - `Stop` recovery notes containing bounded recent task evidence.
 - `SessionStart` restoration of checkpoint pointers and resumable state.
 - `UserPromptSubmit` query-time retrieval from workspace and global memory.
+- A task spine that keeps the active thread goal, authoritative checkpoint,
+  verified mainline state, and exact next action ahead of recent activity.
+- Mainline-delta detection that reports `MAINLINE_PROGRESS_NONE_DETECTED` when
+  authoritative objective/progress/next-action sections did not change.
+- Prompt-time filtering that keeps automatically extracted recovery excerpts
+  out when an authoritative task spine is available, plus diversity limits for
+  fallback retrieval.
+- Checkpoint discovery through local and global `AGENTS.md`, including explicit
+  authoritative paths outside the current working directory.
 - SQLite FTS5 search with exact-content deduplication, provenance,
   supersession tombstones, authority, importance, and recency scoring.
+- A loopback-only, read-only Memory Graph for inspecting libraries, workspaces,
+  sources, supersession, and bounded similarity links.
 - A stable launcher under `~/.codex/continuity/bin/` so already-open tasks keep
   working across versioned plugin-cache upgrades.
 
@@ -45,6 +56,7 @@ Resolve the installed skill directory, then run:
 python3 <skill-dir>/scripts/continuity.py doctor --cwd "$PWD"
 python3 <skill-dir>/scripts/continuity.py search "failed build retry trap" --cwd "$PWD" --explain
 python3 <skill-dir>/scripts/continuity.py rebuild
+python3 <skill-dir>/scripts/continuity.py ui
 ```
 
 Runtime data is stored under `${CODEX_HOME:-~/.codex}/continuity/`.
@@ -57,6 +69,14 @@ sections. Retrieved memory is supporting evidence only: the current user
 request, project-authored checkpoints, and current workspace evidence always
 take precedence.
 
+Recent messages, tool calls, token use, elapsed time, title edits, and repeated
+constraints are never treated as progress by themselves. A constraint remains
+a guardrail around the active next action, not a substitute task.
+
+Active goals are accepted only from trusted thread-goal events. Prompt hooks
+read a bounded transcript tail, reconcile the latest trusted goal update, and
+reject checkpoint candidates that escape through symlinked path components.
+
 Review [PRIVACY.md](PRIVACY.md), [TERMS.md](TERMS.md), and
 [SUPPORT.md](SUPPORT.md) before use.
 
@@ -67,6 +87,7 @@ python3 ~/.codex/skills/.system/skill-creator/scripts/quick_validate.py \
   plugins/codex-continuity/skills/codex-continuity
 python3 ~/.codex/skills/.system/plugin-creator/scripts/validate_plugin.py \
   plugins/codex-continuity
+python3 -m unittest discover -s tests -v
 ```
 
 Licensed under the [MIT License](LICENSE).

@@ -1,6 +1,6 @@
 ---
 name: codex-continuity
-description: Preserve, retrieve, and restore durable task state across Codex context compaction, resume, handoff, model changes, and long-running multi-turn work. Use when a task spans many tool calls or sessions, after compaction or resume, when Codex risks repeating completed work or failed approaches, or when the user asks for Claude-Code-like continuity, checkpoints, context isolation, memory search, or persistent working memory.
+description: Preserve, retrieve, inspect, and restore durable task state across Codex context compaction, resume, handoff, model changes, and long-running multi-turn work. Use when a task spans many tool calls or sessions, after compaction or resume, when Codex risks repeating completed work or failed approaches, or when the user asks for Claude-Code-like continuity, checkpoints, context isolation, memory search, persistent working memory, memory libraries, or a visual memory graph.
 ---
 
 # Codex Continuity
@@ -34,6 +34,28 @@ supporting evidence.
 5. Before repeating a build, test, deployment, search, download, or experiment,
    check the completed actions and failed approaches in the checkpoint and
    recovery note.
+
+## Protect the mainline
+
+The active thread goal and the project-authored checkpoint form the task spine.
+They must remain visible ahead of recent conversation activity and retrieved
+memory.
+
+- Treat recent messages, tool calls, elapsed time, token use, title edits, and
+  repeated constraints as activity, not progress evidence.
+- Compare the checkpoint's verified-state and exact-next-action sections with
+  the previous task-spine snapshot. If they did not change, report
+  `MAINLINE_PROGRESS_NONE_DETECTED`; do not summarize side work as milestone
+  progress.
+- Treat a negative constraint as a guardrail around the next action. Do not
+  turn "do not do X" into the task being pursued unless the current user
+  explicitly asks to investigate X.
+- If recent activity does not advance the objective or exact next action, stop
+  the drift and return to the task spine.
+- Never let repeated recovery excerpts crowd the task spine out of
+  `UserPromptSubmit` context. When an authoritative task spine exists,
+  automatically extracted recovery/pre-compaction excerpts remain outside
+  prompt-time retrieval; fallback retrieval is still diversified.
 
 ## Query memory before repeating work
 
@@ -102,6 +124,11 @@ delegation overhead would exceed the exploration.
 The lifecycle hooks store data under `~/.codex/continuity/`:
 
 - `workspaces/<key>/STATE.md`: curated durable checkpoint.
+- `workspaces/<key>/task_spine.json`: hashes of the selected objective,
+  verified-state, and next-action sections, keyed by thread, goal, and
+  checkpoint for mainline-delta detection.
+- `workspaces/<key>/transcript_context.json`: per-transcript trusted-goal cache
+  with inode and size guards.
 - `sessions/<session-id>/RECOVERY.md`: bounded recent user/assistant/tool trace.
 - `sessions/<session-id>/precompact-*.md`: recovery snapshot captured before
   compaction.
@@ -112,6 +139,12 @@ The source Markdown and Codex transcripts remain the evidence layer; SQLite is
 only a disposable search index. `Stop` and `PreCompact` refresh it. The
 `UserPromptSubmit` hook is read-only and injects at most a few bounded excerpts,
 never the complete recovery archive.
+
+Recovery also reads the active thread goal from the transcript and resolves
+checkpoint paths explicitly named by local or global `AGENTS.md`, including
+authoritative checkpoints outside the current working directory. It accepts
+goals only from trusted thread-goal events, bounds prompt-time tail parsing,
+and rejects checkpoint paths that escape through symlinked components.
 
 Hook commands maintain a stable launcher at
 `${CODEX_HOME:-$HOME/.codex}/continuity/bin/continuity.py`. A task loaded from a
@@ -128,6 +161,21 @@ python3 <skill-dir>/scripts/continuity.py rebuild
 python3 <skill-dir>/scripts/continuity.py remember "<durable fact>" --global
 python3 <skill-dir>/scripts/continuity.py forget <entry-id>
 ```
+
+## Inspect the Memory Graph
+
+Launch the loopback-only, read-only UI when the user wants to browse memory
+libraries, workspaces, entries, sources, or relationships:
+
+```bash
+python3 <skill-dir>/scripts/continuity.py ui
+```
+
+The graph distinguishes the Continuity index from Codex built-in memory. It
+shows explicit library, workspace, source, deduplication, and supersession
+structure plus bounded inferred shared-concept edges. Treat similarity as a
+navigation hint, not an authority claim. Export the same current graph as JSON
+with `continuity.py graph --output <path>`.
 
 The transcript is an unstable Codex interface, so recovery parsing is
 best-effort. Never treat `RECOVERY.md` as more authoritative than current

@@ -5,15 +5,19 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.server
 import json
 import math
+import mmap
 import os
 import re
 import sqlite3
 import subprocess
 import sys
 import tempfile
-from collections import deque
+import urllib.parse
+import webbrowser
+from collections import Counter, defaultdict, deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
@@ -24,11 +28,82 @@ MAX_RECOVERY_CHARS = 24_000
 MAX_MESSAGE_CHARS = 4_000
 MAX_TOOL_CHARS = 1_400
 MAX_INJECT_CHARS = 4_800
+MAX_TASK_SPINE_CHARS = 3_000
+MAX_SPINE_SECTION_CHARS = 1_200
+MAX_TRANSCRIPT_TAIL_BYTES = 8 * 1024 * 1024
 SCHEMA_VERSION = 2
 SAFE_ID = re.compile(r"[^A-Za-z0-9_.-]+")
 CJK_RUN = re.compile(r"[\u3400-\u9fff]+")
 WORD = re.compile(r"[A-Za-z0-9_./:-]{3,}")
 HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
+ABSOLUTE_MARKDOWN_PATH = re.compile(r"(?P<path>/[^\s`'\"<>{}\[\]()]+\.md)")
+BACKTICK_MARKDOWN_PATH = re.compile(r"`(?P<path>/[^`\n]+\.md)`")
+CHECKPOINT_BASENAMES = {
+    "CONTINUITY.md",
+    "CURRENT_RESEARCH_STATE.md",
+    "PROJECT_STATE.md",
+    "STATE.md",
+}
+INTERNAL_MESSAGE_PREFIXES = (
+    "<codex_internal_context",
+    "<recommended_plugins>",
+    "# AGENTS.md instructions",
+    "<environment_context>",
+)
+ROLE_PATTERNS = {
+    "objective": (
+        "objective and done criteria",
+        "single current question",
+        "current question",
+        "current objective",
+        "active thread goal",
+        "core question",
+        "authoritative novelty claim",
+        "目标",
+        "核心问题",
+    ),
+    "progress": (
+        "current verified state",
+        "stable evidence",
+        "verification evidence",
+        "verified progress",
+        "current interpretation",
+        "当前进展",
+        "验证证据",
+    ),
+    "next_action": (
+        "pending work and exact next action",
+        "next research gate",
+        "most important direct work",
+        "exact next action",
+        "next action",
+        "下一步",
+        "待办",
+    ),
+    "constraint": (
+        "scope and safety boundaries",
+        "decisions and user corrections",
+        "user constraints and decisions",
+        "do not",
+        "must not",
+        "禁止",
+        "不要",
+        "不能",
+        "绝对不",
+        "用户纠正",
+    ),
+    "drift": (
+        "failed approaches and traps",
+        "failed approaches",
+        "falsified or unsupported",
+        "do not retry",
+        "mainline progress = none",
+        "偏离",
+        "跑偏",
+        "失败",
+        "陷阱",
+    ),
+}
 SECRET_PATTERNS = [
     (re.compile(r"\bsk-[A-Za-z0-9_-]{12,}\b"), "<redacted-openai-key>"),
     (
@@ -41,6 +116,14 @@ SECRET_PATTERNS = [
     (re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{12,}"), "Bearer <redacted>"),
     (re.compile(r"-----BEGIN [A-Z ]+PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+PRIVATE KEY-----"), "<redacted-private-key>"),
 ]
+
+GRAPH_STOPWORDS = {
+    "about", "after", "again", "also", "assistant", "before", "being", "codex",
+    "continuity", "could", "current", "from", "generated", "have", "into", "memory",
+    "message", "messages", "note", "recent", "recovery", "should", "state", "task",
+    "that", "their", "there", "these", "this", "tool", "tools", "user", "using",
+    "what", "when", "where", "which", "with", "workspace", "would",
+}
 
 
 def now_ts() -> float:
@@ -110,6 +193,8 @@ def workspace_paths(cwd: str | Path) -> dict[str, Path | str]:
         "state": directory / "STATE.md",
         "meta": directory / "workspace.json",
         "latest": directory / "latest_recovery.json",
+        "task_spine": directory / "task_spine.json",
+        "transcript_context": directory / "transcript_context.json",
     }
 
 
@@ -192,20 +277,129 @@ Workspace: `{paths['root']}`
     return paths
 
 
-def project_checkpoint_candidates(root: Path, cwd: Path) -> list[Path]:
+def instruction_files(root: Path, cwd: Path) -> list[Path]:
+    candidates: list[Path] = []
+
+    def add(path: Path) -> None:
+        lexical = path.expanduser().absolute()
+        if lexical.is_symlink():
+            return
+        if lexical.is_file() and lexical not in candidates:
+            candidates.append(lexical)
+
+    add(codex_home() / "AGENTS.md")
+    for parent in (cwd, *cwd.parents):
+        add(parent / "AGENTS.md")
+        if parent == root:
+            break
+    add(root / "AGENTS.md")
+    return candidates
+
+
+def checkpoint_paths_from_instructions(root: Path, cwd: Path) -> list[Path]:
+    return [record["path"] for record in checkpoint_candidate_records(root, cwd) if record["explicit"]]
+
+
+def checkpoint_candidate_records(root: Path, cwd: Path) -> list[dict[str, Any]]:
+    records: dict[Path, dict[str, Any]] = {}
+
+    def has_symlink_below(anchor: Path, path: Path) -> bool:
+        lexical_anchor = anchor.expanduser().absolute()
+        lexical_path = path.expanduser().absolute()
+        try:
+            relative = lexical_path.relative_to(lexical_anchor)
+        except ValueError:
+            return True
+        current = lexical_anchor
+        for part in relative.parts:
+            current = current / part
+            if current.is_symlink():
+                return True
+        return False
+
+    def add(
+        path: Path,
+        *,
+        authority: int,
+        source: str,
+        explicit: bool,
+        symlink_anchor: Path,
+    ) -> None:
+        raw = path.expanduser().absolute()
+        if has_symlink_below(symlink_anchor, raw):
+            return
+        try:
+            resolved = raw.resolve()
+        except OSError:
+            return
+        if resolved.name not in CHECKPOINT_BASENAMES or not resolved.is_file():
+            return
+        current = records.get(resolved)
+        candidate = {
+            "path": resolved,
+            "authority": authority,
+            "source": source,
+            "explicit": explicit,
+        }
+        if current is None or authority > int(current["authority"]):
+            records[resolved] = candidate
+
     names = (
         Path(".codex/CONTINUITY.md"),
         Path("PROJECT_STATE.md"),
         Path("CURRENT_RESEARCH_STATE.md"),
         Path("docs/CURRENT_RESEARCH_STATE.md"),
     )
-    candidates: list[Path] = []
     for parent in (root, cwd):
         for name in names:
-            candidate = (parent / name).resolve()
-            if candidate.is_file() and candidate not in candidates:
-                candidates.append(candidate)
-    return candidates
+            add(
+                parent / name,
+                authority=100,
+                source=f"workspace:{parent}",
+                explicit=False,
+                symlink_anchor=parent,
+            )
+
+    for instructions in instruction_files(root, cwd):
+        try:
+            text = instructions.read_text(encoding="utf-8", errors="replace")[:128_000]
+        except OSError:
+            continue
+        matches = [
+            *BACKTICK_MARKDOWN_PATH.finditer(text),
+            *ABSOLUTE_MARKDOWN_PATH.finditer(text),
+        ]
+        for match in matches:
+            raw = match.group("path").rstrip(".,;:")
+            path = Path(raw).expanduser()
+            if path.name not in CHECKPOINT_BASENAMES:
+                continue
+            try:
+                common_anchor = Path(
+                    os.path.commonpath(
+                        [
+                            str(instructions.parent.expanduser().absolute()),
+                            str(path.parent.expanduser().absolute()),
+                        ]
+                    )
+                )
+            except ValueError:
+                continue
+            add(
+                path,
+                authority=120,
+                source=f"instructions:{instructions}",
+                explicit=True,
+                symlink_anchor=common_anchor,
+            )
+    return sorted(
+        records.values(),
+        key=lambda item: (-int(item["authority"]), str(item["path"])),
+    )
+
+
+def project_checkpoint_candidates(root: Path, cwd: Path) -> list[Path]:
+    return [record["path"] for record in checkpoint_candidate_records(root, cwd)]
 
 
 def safe_session_id(value: Any) -> str:
@@ -215,12 +409,11 @@ def safe_session_id(value: Any) -> str:
 
 def text_from_message(payload: dict[str, Any]) -> str:
     pieces: list[str] = []
-    ignored = ("<recommended_plugins>", "# AGENTS.md instructions", "<environment_context>")
     for item in payload.get("content") or []:
         if not isinstance(item, dict) or item.get("type") not in {"input_text", "output_text", "text"}:
             continue
         value = item.get("text")
-        if isinstance(value, str) and not value.lstrip().startswith(ignored):
+        if isinstance(value, str) and not value.lstrip().startswith(INTERNAL_MESSAGE_PREFIXES):
             pieces.append(value)
     return "\n".join(pieces)
 
@@ -234,35 +427,230 @@ def stringify(value: Any) -> str:
         return repr(value)
 
 
-def extract_recovery(transcript: Path) -> tuple[list[tuple[str, str]], list[str]]:
+def _normalized_message_key(role: str, text: str) -> str:
+    normalized = re.sub(r"\s+", " ", text).strip().lower()
+    return hashlib.sha256(f"{role}:{normalized}".encode()).hexdigest()
+
+
+def _goal_from_payload(payload: Any) -> dict[str, Any] | None:
+    if not isinstance(payload, dict):
+        return None
+    goal = payload.get("goal")
+    if not isinstance(goal, dict):
+        return None
+    objective = goal.get("objective")
+    status = goal.get("status")
+    if not isinstance(objective, str) or not objective.strip():
+        return None
+    return {
+        "objective": bounded(objective, 2_400),
+        "status": str(status or "unknown"),
+        "thread_id": goal.get("threadId"),
+        "updated_at": goal.get("updatedAt"),
+    }
+
+
+def _trusted_goal_update(item: Any) -> tuple[bool, dict[str, Any] | None]:
+    if not isinstance(item, dict) or item.get("type") != "event_msg":
+        return False, None
+    payload = item.get("payload")
+    if not isinstance(payload, dict) or payload.get("type") != "thread_goal_updated":
+        return False, None
+    if payload.get("goal") is None:
+        return True, None
+    parsed = _goal_from_payload(payload)
+    return (True, parsed) if parsed is not None else (False, None)
+
+
+def latest_trusted_goal_update(
+    transcript: Path,
+) -> tuple[bool, dict[str, Any] | None]:
+    """Find the latest trusted goal event without JSON-decoding the whole rollout."""
+    marker = b'"thread_goal_updated"'
+    try:
+        with transcript.open("rb") as handle:
+            if transcript.stat().st_size == 0:
+                return False, None
+            with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as mapped:
+                end = len(mapped)
+                while end > 0:
+                    index = mapped.rfind(marker, 0, end)
+                    if index < 0:
+                        return False, None
+                    line_start = mapped.rfind(b"\n", 0, index) + 1
+                    line_end = mapped.find(b"\n", index)
+                    if line_end < 0:
+                        line_end = len(mapped)
+                    try:
+                        item = json.loads(
+                            mapped[line_start:line_end].decode("utf-8", errors="replace")
+                        )
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        end = index
+                        continue
+                    seen, goal = _trusted_goal_update(item)
+                    if seen:
+                        return True, goal
+                    end = index
+    except (OSError, ValueError):
+        return False, None
+    return False, None
+
+
+def transcript_lines(
+    transcript: Path,
+    *,
+    max_bytes: int | None = None,
+) -> Iterable[str]:
+    with transcript.open("rb") as handle:
+        if max_bytes is not None:
+            size = transcript.stat().st_size
+            start = max(0, size - max_bytes)
+            if start:
+                handle.seek(start)
+                handle.readline()
+        for raw in handle:
+            yield raw.decode("utf-8", errors="replace")
+
+
+def extract_recovery_context(
+    transcript: Path,
+    *,
+    max_bytes: int | None = None,
+    fallback_goal: dict[str, Any] | None = None,
+    recover_missing_goal: bool = False,
+) -> dict[str, Any]:
     messages: deque[tuple[str, str]] = deque(maxlen=8)
     tools: deque[str] = deque(maxlen=18)
+    recent_message_keys: deque[str] = deque(maxlen=8)
+    active_goal: dict[str, Any] | None = dict(fallback_goal) if fallback_goal else None
+    trusted_goal_event_seen = False
     if not transcript.is_file():
-        return [], []
+        return {"messages": [], "tools": [], "active_goal": active_goal}
     try:
-        with transcript.open("r", encoding="utf-8", errors="replace") as handle:
-            for raw in handle:
-                try:
-                    item = json.loads(raw)
-                except json.JSONDecodeError:
-                    continue
-                if item.get("type") != "response_item":
-                    continue
-                payload = item.get("payload") or {}
-                payload_type = payload.get("type")
-                if payload_type == "message" and payload.get("role") in {"user", "assistant"}:
-                    text = text_from_message(payload)
-                    if text:
-                        messages.append((payload["role"], bounded(text, MAX_MESSAGE_CHARS)))
-                elif payload_type in {"custom_tool_call", "function_call"}:
-                    name = payload.get("name") or "tool"
-                    tool_input = payload.get("input", payload.get("arguments", ""))
-                    tools.append(f"CALL {name}: {bounded(stringify(tool_input), MAX_TOOL_CHARS)}")
-                elif payload_type in {"custom_tool_call_output", "function_call_output"}:
-                    tools.append(f"RESULT: {bounded(stringify(payload.get('output', '')), MAX_TOOL_CHARS)}")
+        for raw in transcript_lines(transcript, max_bytes=max_bytes):
+            try:
+                item = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if item.get("type") == "event_msg":
+                seen, parsed_goal = _trusted_goal_update(item)
+                if seen:
+                    trusted_goal_event_seen = True
+                    active_goal = parsed_goal
+                continue
+            if item.get("type") != "response_item":
+                continue
+            payload = item.get("payload") or {}
+            payload_type = payload.get("type")
+            if payload_type == "message" and payload.get("role") in {"user", "assistant"}:
+                text = text_from_message(payload)
+                if text:
+                    bounded_text = bounded(text, MAX_MESSAGE_CHARS)
+                    key = _normalized_message_key(payload["role"], bounded_text)
+                    if key not in recent_message_keys:
+                        messages.append((payload["role"], bounded_text))
+                        recent_message_keys.append(key)
+            elif payload_type in {"custom_tool_call", "function_call"}:
+                name = payload.get("name") or "tool"
+                tool_input = payload.get("input", payload.get("arguments", ""))
+                tools.append(f"CALL {name}: {bounded(stringify(tool_input), MAX_TOOL_CHARS)}")
+            elif payload_type in {"custom_tool_call_output", "function_call_output"}:
+                output = payload.get("output", "")
+                tools.append(f"RESULT: {bounded(stringify(output), MAX_TOOL_CHARS)}")
     except OSError:
         pass
-    return list(messages), list(tools)
+    if recover_missing_goal and not trusted_goal_event_seen:
+        seen, parsed_goal = latest_trusted_goal_update(transcript)
+        if seen:
+            active_goal = parsed_goal
+    return {
+        "messages": list(messages),
+        "tools": list(tools),
+        "active_goal": active_goal,
+    }
+
+
+def cached_transcript_goal(
+    paths: dict[str, Path | str],
+    transcript: Path,
+) -> dict[str, Any] | None:
+    try:
+        payload = json.loads(Path(paths["transcript_context"]).read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return None
+    resolved = str(transcript.resolve())
+    entry: dict[str, Any] | None = None
+    transcripts = payload.get("transcripts")
+    if isinstance(transcripts, dict):
+        candidate = transcripts.get(hashlib.sha256(resolved.encode()).hexdigest()[:24])
+        if isinstance(candidate, dict) and candidate.get("transcript") == resolved:
+            entry = candidate
+    elif payload.get("transcript") == resolved:
+        entry = payload
+    if entry is None:
+        return None
+    try:
+        stat = transcript.stat()
+    except OSError:
+        return None
+    if int(entry.get("inode", -1)) != stat.st_ino or stat.st_size < int(entry.get("size", 0)):
+        return None
+    goal = entry.get("active_goal")
+    return goal if isinstance(goal, dict) else None
+
+
+def write_transcript_context_cache(
+    paths: dict[str, Path | str],
+    transcript: Path,
+    context: dict[str, Any],
+) -> None:
+    try:
+        stat = transcript.stat()
+    except OSError:
+        return
+    cache_path = Path(paths["transcript_context"])
+    try:
+        existing = json.loads(cache_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        existing = {}
+    transcripts = existing.get("transcripts")
+    if not isinstance(transcripts, dict):
+        transcripts = {}
+    resolved = str(transcript.resolve())
+    key = hashlib.sha256(resolved.encode()).hexdigest()[:24]
+    transcripts[key] = {
+        "updated_at": utc_now(),
+        "transcript": resolved,
+        "inode": stat.st_ino,
+        "size": stat.st_size,
+        "active_goal": context.get("active_goal"),
+    }
+    if len(transcripts) > 32:
+        newest = sorted(
+            transcripts.items(),
+            key=lambda item: str((item[1] or {}).get("updated_at", "")),
+            reverse=True,
+        )[:32]
+        transcripts = dict(newest)
+    atomic_write(
+        cache_path,
+        json.dumps(
+            {
+                "schema_version": 2,
+                "updated_at": utc_now(),
+                "transcripts": transcripts,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+    )
+
+
+def extract_recovery(transcript: Path) -> tuple[list[tuple[str, str]], list[str]]:
+    context = extract_recovery_context(transcript)
+    return context["messages"], context["tools"]
 
 
 def write_recovery(event: dict[str, Any]) -> tuple[Path | None, Path | None]:
@@ -274,7 +662,17 @@ def write_recovery(event: dict[str, Any]) -> tuple[Path | None, Path | None]:
     paths = ensure_workspace(cwd)
     sid = safe_session_id(event.get("session_id"))
     session_dir = base_dir() / "sessions" / sid
-    messages, tools = extract_recovery(transcript)
+    recovery_context = extract_recovery_context(
+        transcript,
+        max_bytes=MAX_TRANSCRIPT_TAIL_BYTES,
+        fallback_goal=cached_transcript_goal(paths, transcript),
+        recover_missing_goal=True,
+    )
+    write_transcript_context_cache(paths, transcript, recovery_context)
+    messages = recovery_context["messages"]
+    tools = recovery_context["tools"]
+    spine = build_task_spine(cwd, active_goal=recovery_context["active_goal"])
+    delta = update_task_spine_snapshot(paths, spine)
     lines = [
         "# Codex Recovery Note",
         "",
@@ -287,7 +685,9 @@ def write_recovery(event: dict[str, Any]) -> tuple[Path | None, Path | None]:
         "This is a bounded, automatically extracted aid. Verify it against the current",
         "workspace and the curated checkpoint before acting.",
         "",
-        "## Recent user and assistant messages",
+        format_task_spine(spine, delta=delta, limit=MAX_TASK_SPINE_CHARS),
+        "",
+        "## Recent conversation activity (not progress by itself)",
         "",
     ]
     if messages:
@@ -295,7 +695,7 @@ def write_recovery(event: dict[str, Any]) -> tuple[Path | None, Path | None]:
             lines.extend([f"### {role}", "", text, ""])
     else:
         lines.extend(["- No parseable recent messages.", ""])
-    lines.extend(["## Recent tool calls and results", ""])
+    lines.extend(["## Recent tool activity (not progress by itself)", ""])
     if tools:
         for tool in tools:
             lines.extend(["```text", tool, "```", ""])
@@ -422,6 +822,402 @@ def markdown_chunks(text: str) -> list[tuple[str, str]]:
     return chunks
 
 
+def memory_role(title: str, content: str = "") -> str:
+    haystack = f"{title}\n{content[:900]}".lower()
+    for role in ("objective", "next_action", "progress", "constraint", "drift"):
+        if any(pattern in haystack for pattern in ROLE_PATTERNS[role]):
+            return role
+    return "support"
+
+
+def _checkpoint_role_score(title: str, role: str) -> int:
+    lowered = title.lower()
+    patterns = ROLE_PATTERNS[role]
+    for index, pattern in enumerate(patterns):
+        if pattern in lowered:
+            return 100 - index
+    return 0
+
+
+def _front_next_action(text: str) -> str | None:
+    first_h2 = re.search(r"^##\s+", text, flags=re.MULTILINE)
+    preamble = text[: first_h2.start()] if first_h2 else text
+    paragraphs = [
+        re.sub(r"\s+", " ", paragraph).strip()
+        for paragraph in re.split(r"\n\s*\n", preamble)
+        if paragraph.strip()
+    ]
+    best: tuple[int, int, str] | None = None
+    for index, paragraph in enumerate(paragraphs[:80]):
+        lowered = paragraph.lower()
+        score = 0
+        if "exact next action" in lowered or "精确下一步" in paragraph:
+            score = 120
+        elif "next action" in lowered or "下一步" in paragraph:
+            score = 110
+        elif "currently implementing" in lowered or "正在实现" in paragraph:
+            score = 100
+        elif "before any" in lowered and any(
+            term in lowered for term in ("must", "freeze", "review", "verify")
+        ):
+            score = 90
+        elif "pending" in lowered and any(
+            term in lowered for term in ("manifest", "review", "execution", "experiment")
+        ):
+            score = 75
+        if score <= 0:
+            continue
+        candidate = (score, -index, bounded(paragraph, MAX_SPINE_SECTION_CHARS))
+        if best is None or candidate[:2] > best[:2]:
+            best = candidate
+    return best[2] if best else None
+
+
+def checkpoint_sections(path: Path) -> dict[str, str]:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    chunks = markdown_chunks(text)
+    selected: dict[str, tuple[int, str]] = {}
+    if chunks:
+        first_title, first_content = chunks[0]
+        if " > " not in first_title and "current" in first_title.lower() and (
+            "state" in first_title.lower() or "status" in first_title.lower()
+        ):
+            selected["progress"] = (
+                120,
+                redact(first_content[:MAX_SPINE_SECTION_CHARS].strip()),
+            )
+        front_next = _front_next_action(text)
+        if front_next:
+            selected["next_action"] = (120, front_next)
+    for title, content in chunks:
+        for role in ("objective", "progress", "next_action", "constraint", "drift"):
+            score = _checkpoint_role_score(title, role)
+            if score <= 0:
+                continue
+            previous = selected.get(role)
+            if previous is None or score > previous[0]:
+                selected[role] = (score, bounded(content, MAX_SPINE_SECTION_CHARS))
+    if "progress" not in selected and chunks:
+        title, content = chunks[0]
+        if "state" in title.lower() or "status" in title.lower():
+            selected["progress"] = (1, bounded(content, MAX_SPINE_SECTION_CHARS))
+    return {role: content for role, (_score, content) in selected.items()}
+
+
+def relevance_terms(text: str) -> set[str]:
+    terms = {
+        token.strip("./:-_").lower()
+        for token in WORD.findall(text)
+        if len(token.strip("./:-_")) >= 3
+    }
+    terms = {
+        token
+        for token in terms
+        if token not in GRAPH_STOPWORDS
+        and token not in {"research", "project", "status", "checkpoint", "work"}
+        and not token.isdigit()
+    }
+    terms.update(cjk_terms(text))
+    return terms
+
+
+def select_checkpoint_decision(
+    cwd: str | Path,
+    context: str = "",
+) -> dict[str, Any]:
+    paths = workspace_paths(cwd)
+    root = Path(paths["root"])
+    resolved_cwd = Path(cwd).expanduser().resolve()
+    records = checkpoint_candidate_records(root, resolved_cwd)
+    if not records:
+        state = Path(paths["state"])
+        return {
+            "path": state if state.is_file() else None,
+            "source": "managed_state",
+            "authority": 80,
+            "ambiguous": [],
+        }
+    context_terms = relevance_terms(context)
+    ranked: list[dict[str, Any]] = []
+    for record in records:
+        candidate = Path(record["path"])
+        try:
+            preview = candidate.read_text(encoding="utf-8", errors="replace")[:6_000]
+        except OSError:
+            continue
+        candidate_terms = relevance_terms(f"{candidate}\n{preview}")
+        overlap = len(context_terms & candidate_terms)
+        local = int(root in candidate.parents or resolved_cwd in candidate.parents)
+        eligible = bool(overlap) if context_terms else bool(local and not record["explicit"])
+        ranked.append(
+            {
+                **record,
+                "overlap": overlap,
+                "local": local,
+                "eligible": eligible,
+            }
+        )
+    eligible_records = [record for record in ranked if record["eligible"]]
+    if eligible_records:
+        eligible_records.sort(
+            key=lambda item: (
+                -int(item["authority"]),
+                -int(item["overlap"]),
+                -int(item["local"]),
+                str(item["path"]),
+            )
+        )
+        selected = eligible_records[0]
+        ambiguity = [
+            str(record["path"])
+            for record in eligible_records[1:]
+            if int(record["authority"]) == int(selected["authority"])
+        ]
+        return {
+            "path": Path(selected["path"]),
+            "source": selected["source"],
+            "authority": selected["authority"],
+            "ambiguous": ambiguity,
+        }
+    state = Path(paths["state"])
+    return {
+        "path": state if state.is_file() else None,
+        "source": "managed_state",
+        "authority": 80,
+        "ambiguous": [],
+    }
+
+
+def select_checkpoint(cwd: str | Path, context: str = "") -> Path | None:
+    return select_checkpoint_decision(cwd, context)["path"]
+
+
+def build_task_spine(
+    cwd: str | Path,
+    *,
+    active_goal: dict[str, Any] | None = None,
+    query: str = "",
+) -> dict[str, Any]:
+    objective = str((active_goal or {}).get("objective") or "").strip()
+    selection = select_checkpoint_decision(cwd, f"{objective}\n{query}")
+    checkpoint = selection["path"]
+    sections = checkpoint_sections(checkpoint) if checkpoint else {}
+    if objective:
+        sections["objective"] = bounded(objective, MAX_SPINE_SECTION_CHARS)
+    digest = None
+    if checkpoint:
+        try:
+            digest = hashlib.sha256(checkpoint.read_bytes()).hexdigest()
+        except OSError:
+            digest = None
+    return {
+        "active_goal": active_goal,
+        "checkpoint": str(checkpoint) if checkpoint else None,
+        "checkpoint_sha256": digest,
+        "checkpoint_source": selection["source"],
+        "checkpoint_authority": selection["authority"],
+        "checkpoint_ambiguity": selection["ambiguous"],
+        "sections": sections,
+    }
+
+
+def _spine_section_hashes(spine: dict[str, Any]) -> dict[str, str]:
+    return {
+        role: hashlib.sha256(content.encode()).hexdigest()
+        for role, content in sorted((spine.get("sections") or {}).items())
+        if role in {"objective", "progress", "next_action"} and isinstance(content, str)
+    }
+
+
+def _task_spine_identity(spine: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    goal = spine.get("active_goal") or {}
+    objective = str(goal.get("objective") or (spine.get("sections") or {}).get("objective") or "")
+    identity = {
+        "thread_id": str(goal.get("thread_id") or ""),
+        "objective_sha256": hashlib.sha256(objective.encode()).hexdigest(),
+        "checkpoint": str(spine.get("checkpoint") or ""),
+    }
+    encoded = json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode()).hexdigest()[:24], identity
+
+
+def update_task_spine_snapshot(
+    paths: dict[str, Path | str],
+    spine: dict[str, Any],
+) -> dict[str, Any]:
+    snapshot_path = Path(paths["task_spine"])
+    current_hashes = _spine_section_hashes(spine)
+    baseline_key, identity = _task_spine_identity(spine)
+    try:
+        payload = json.loads(snapshot_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        payload = {}
+    baselines = payload.get("baselines")
+    if not isinstance(baselines, dict):
+        baselines = {}
+    previous = baselines.get(baseline_key)
+    if not isinstance(previous, dict):
+        previous = None
+    if not current_hashes:
+        status = "UNKNOWN_NO_AUTHORITATIVE_SPINE"
+        changed_roles: list[str] = []
+    elif previous is None:
+        status = "BASELINE_CREATED_PROGRESS_UNVERIFIED"
+        changed_roles = sorted(current_hashes)
+    else:
+        previous_hashes = previous.get("section_sha256") or {}
+        changed_roles = sorted(
+            role
+            for role in set(previous_hashes) | set(current_hashes)
+            if previous_hashes.get(role) != current_hashes.get(role)
+        )
+        status = (
+            "CANDIDATE_MAINLINE_DELTA_REQUIRES_EVIDENCE_REVIEW"
+            if changed_roles
+            else "MAINLINE_PROGRESS_NONE_DETECTED"
+        )
+    baselines[baseline_key] = {
+        "updated_at": utc_now(),
+        "identity": identity,
+        "checkpoint_sha256": spine.get("checkpoint_sha256"),
+        "checkpoint_source": spine.get("checkpoint_source"),
+        "checkpoint_authority": spine.get("checkpoint_authority"),
+        "checkpoint_ambiguity": spine.get("checkpoint_ambiguity") or [],
+        "section_sha256": current_hashes,
+    }
+    if len(baselines) > 64:
+        newest = sorted(
+            baselines.items(),
+            key=lambda item: str((item[1] or {}).get("updated_at", "")),
+            reverse=True,
+        )[:64]
+        baselines = dict(newest)
+    atomic_write(
+        snapshot_path,
+        json.dumps(
+            {
+                "schema_version": 2,
+                "updated_at": utc_now(),
+                "latest_baseline_key": baseline_key,
+                "baselines": baselines,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+    )
+    return {
+        "status": status,
+        "changed_roles": changed_roles,
+        "baseline_key": baseline_key,
+        "baseline_created": previous is None,
+    }
+
+
+def _prefix_bounded(value: str, limit: int) -> str:
+    text = redact(value.strip())
+    if len(text) <= limit:
+        return text
+    marker = "\n... <section truncated> ..."
+    if limit <= len(marker):
+        return marker[:limit]
+    return text[: limit - len(marker)].rstrip() + marker
+
+
+def format_task_spine(
+    spine: dict[str, Any],
+    *,
+    delta: dict[str, Any] | None = None,
+    limit: int = MAX_TASK_SPINE_CHARS,
+) -> str:
+    sections = spine.get("sections") or {}
+    header = [
+        "## Active task spine",
+        "",
+        f"Authoritative checkpoint: `{spine.get('checkpoint') or 'not resolved'}`",
+        f"Checkpoint source: `{spine.get('checkpoint_source') or 'unknown'}`",
+        f"Checkpoint authority: `{spine.get('checkpoint_authority', 'unknown')}`",
+    ]
+    ambiguity = spine.get("checkpoint_ambiguity") or []
+    ambiguity_text = _prefix_bounded(
+        ", ".join(f"`{item}`" for item in ambiguity),
+        320,
+    )
+    header.append(
+        "Checkpoint ambiguity: "
+        + ("none" if not ambiguity else ambiguity_text)
+    )
+    goal = spine.get("active_goal") or {}
+    if goal:
+        header.append(f"Goal status: `{goal.get('status', 'unknown')}`")
+    labels = {
+        "objective": "Objective and current milestone",
+        "progress": "Verified mainline state",
+        "next_action": "Exact next action",
+    }
+    audit: list[str] = []
+    if delta:
+        changed = ", ".join(delta.get("changed_roles") or []) or "none"
+        audit = [
+            "",
+            "### Mainline progress audit",
+            "",
+            f"- Status: `{delta.get('status', 'UNKNOWN')}`",
+            f"- Changed authoritative sections: `{changed}`",
+            f"- Baseline key: `{delta.get('baseline_key', 'unknown')}`",
+        ]
+    guardrail = [
+        "",
+        "Recent messages, tool calls, token use, elapsed time, title edits, and",
+        "constraint restatements are activity, not mainline progress by themselves.",
+        "A negative constraint is a guardrail; do not turn it into the next task.",
+    ]
+    section_shell: list[str] = []
+    for role in ("objective", "progress", "next_action"):
+        section_shell.extend(["", f"### {labels[role]}", "", ""])
+    fixed = "\n".join([*header, *section_shell, *audit, *guardrail])
+    remaining = max(0, limit - len(fixed))
+    weights = {"objective": 0.28, "progress": 0.42, "next_action": 0.30}
+    budgets = {
+        role: max(1, int(remaining * weights[role]))
+        for role in ("objective", "progress", "next_action")
+    }
+    contents = {
+        role: _prefix_bounded(
+            str(sections.get(role) or "- Not resolved from the authoritative checkpoint."),
+            budgets[role],
+        )
+        for role in ("objective", "progress", "next_action")
+    }
+    lines = list(header)
+    for role in ("objective", "progress", "next_action"):
+        lines.extend(["", f"### {labels[role]}", "", contents[role]])
+    lines.extend(audit)
+    lines.extend(guardrail)
+    rendered = "\n".join(lines)
+    if len(rendered) > limit:
+        overflow = len(rendered) - limit
+        for role in ("progress", "objective", "next_action"):
+            if overflow <= 0:
+                break
+            current = contents[role]
+            reducible = max(0, len(current) - 48)
+            reduction = min(overflow, reducible)
+            if reduction:
+                contents[role] = _prefix_bounded(current, len(current) - reduction)
+                overflow -= reduction
+        lines = list(header)
+        for role in ("objective", "progress", "next_action"):
+            lines.extend(["", f"### {labels[role]}", "", contents[role]])
+        lines.extend(audit)
+        lines.extend(guardrail)
+        rendered = "\n".join(lines)
+    return rendered
+
+
 def importance_for(title: str) -> float:
     lowered = title.lower()
     if any(word in lowered for word in ("failed", "trap", "do not repeat", "失败", "坑", "纠正")):
@@ -542,7 +1338,10 @@ def ingest_file(
     seen: set[str] = set()
     count = 0
     for title, content in markdown_chunks(text):
-        if kind in {"recovery", "precompact"} and "tool calls and results" in title.lower():
+        if kind in {"recovery", "precompact"} and (
+            "tool calls and results" in title.lower()
+            or "recent tool activity" in title.lower()
+        ):
             continue
         canonical = hashlib.sha256(f"{source_uri}#{title}".encode()).hexdigest()
         seen.add(canonical)
@@ -622,6 +1421,52 @@ def half_life(kind: str) -> float:
     return 3650.0
 
 
+def diversify_memory_results(
+    results: list[dict[str, Any]],
+    limit: int,
+) -> list[dict[str, Any]]:
+    if not results:
+        return []
+    selected: list[dict[str, Any]] = []
+    selected_ids: set[int] = set()
+    source_counts: Counter[str] = Counter()
+    negative_count = 0
+    negative_limit = max(1, min(2, limit // 3))
+
+    def can_add(item: dict[str, Any]) -> bool:
+        nonlocal negative_count
+        role = item.get("role") or "support"
+        if role in {"constraint", "drift"} and negative_count >= negative_limit:
+            return False
+        source = str(item.get("source") or "")
+        if source_counts[source] >= 2:
+            return False
+        return True
+
+    def add(item: dict[str, Any]) -> bool:
+        nonlocal negative_count
+        if int(item["id"]) in selected_ids or not can_add(item):
+            return False
+        selected.append(item)
+        selected_ids.add(int(item["id"]))
+        source_counts[str(item.get("source") or "")] += 1
+        if item.get("role") in {"constraint", "drift"}:
+            negative_count += 1
+        return True
+
+    for role in ("objective", "next_action", "progress"):
+        candidate = next((item for item in results if item.get("role") == role), None)
+        if candidate is not None:
+            add(candidate)
+        if len(selected) >= limit:
+            return selected[:limit]
+    for item in results:
+        add(item)
+        if len(selected) >= limit:
+            break
+    return selected[:limit]
+
+
 def search_memories(cwd: str | Path, query: str, limit: int = 6, all_workspaces: bool = False) -> list[dict[str, Any]]:
     match = fts_query(redact(query))
     if not match:
@@ -673,16 +1518,20 @@ def search_memories(cwd: str | Path, query: str, limit: int = 6, all_workspaces:
                 "kind": row["kind"],
                 "title": row["title"],
                 "content": row["content"],
+                "role": memory_role(str(row["title"]), str(row["content"])),
                 "source": row["source_uri"],
                 "observed_at": datetime.fromtimestamp(float(row["observed_at"]), timezone.utc).isoformat(),
             }
         )
     results.sort(key=lambda item: (-item["score"], -item["authority"], item["id"]))
-    return results[: max(1, limit)]
+    return diversify_memory_results(results, max(1, limit))
 
 
-def format_retrieval_context(results: list[dict[str, Any]]) -> str:
-    if not results:
+def format_retrieval_context(
+    results: list[dict[str, Any]],
+    task_spine: dict[str, Any] | None = None,
+) -> str:
+    if not results and not task_spine:
         return ""
     lines = [
         "Codex Continuity retrieved supporting evidence for this prompt.",
@@ -690,19 +1539,38 @@ def format_retrieval_context(results: list[dict[str, Any]]) -> str:
         "Do not repeat completed actions or failed approaches without checking their source.",
         "",
     ]
-    for item in results:
-        excerpt = bounded(item["content"], 720)
+    if task_spine:
+        selected_checkpoint = str(task_spine.get("checkpoint") or "")
+        results = [
+            item
+            for item in results
+            if item.get("kind") not in {"recovery", "precompact"}
+            and not (
+                item.get("kind") in {"managed_state", "project_checkpoint"}
+                and str(item.get("source") or "") != selected_checkpoint
+            )
+        ]
         lines.extend(
             [
-                f"### {item['title']} [score={item['score']:.3f}; kind={item['kind']}]",
-                excerpt,
-                f"Source: {item['source']}",
-                "",
+                format_task_spine(task_spine, limit=MAX_TASK_SPINE_CHARS),
             ]
         )
-        if len("\n".join(lines)) >= MAX_INJECT_CHARS:
+        if results:
+            lines.extend(["", "## Retrieved supporting evidence", ""])
+    for item in results:
+        heading = (
+            f"### {item['title']} [score={item['score']:.3f}; "
+            f"kind={item['kind']}; role={item.get('role', 'support')}]"
+        )
+        source = f"Source: {item['source']}"
+        current_length = len("\n".join(lines))
+        structural_cost = len(heading) + len(source) + 4
+        available = MAX_INJECT_CHARS - current_length - structural_cost
+        if available < 80:
             break
-    return bounded("\n".join(lines), MAX_INJECT_CHARS)
+        excerpt = _prefix_bounded(str(item["content"]), min(720, available))
+        lines.extend([heading, excerpt, source, ""])
+    return "\n".join(lines).rstrip()
 
 
 def read_text(path: Path, limit: int) -> str:
@@ -710,6 +1578,22 @@ def read_text(path: Path, limit: int) -> str:
         return bounded(path.read_text(encoding="utf-8", errors="replace"), limit)
     except OSError:
         return ""
+
+
+def recovery_activity_excerpt(path: Path, limit: int = 3_000) -> str:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    selected: list[str] = []
+    for title, content in markdown_chunks(text):
+        lowered = title.lower()
+        if (
+            "recent conversation activity" in lowered
+            or "recent user and assistant messages" in lowered
+        ):
+            selected.append(content)
+    return bounded("\n\n".join(selected), limit) if selected else ""
 
 
 def latest_recovery(paths: dict[str, Path | str], sid: str | None = None) -> Path | None:
@@ -725,11 +1609,17 @@ def latest_recovery(paths: dict[str, Path | str], sid: str | None = None) -> Pat
         return None
 
 
-def restore_text(cwd: str | Path, sid: str | None = None, full: bool = False) -> str:
+def restore_text(
+    cwd: str | Path,
+    sid: str | None = None,
+    full: bool = False,
+    active_goal: dict[str, Any] | None = None,
+) -> str:
     paths = workspace_paths(cwd)
     root = Path(paths["root"])
     candidates = project_checkpoint_candidates(root, Path(cwd).expanduser().resolve())
     recovery = latest_recovery(paths, sid)
+    spine = build_task_spine(cwd, active_goal=active_goal)
     lines = [
         "Codex Continuity is active.",
         f"Workspace root: {root}",
@@ -744,24 +1634,35 @@ def restore_text(cwd: str | Path, sid: str | None = None, full: bool = False) ->
                 "",
                 "Treat the current user request as highest authority. Reconcile durable state with current files before acting.",
                 "",
-                "## Managed checkpoint",
-                read_text(Path(paths["state"]), MAX_STATE_CHARS),
+                format_task_spine(spine, limit=MAX_TASK_SPINE_CHARS),
             ]
         )
         if recovery:
-            lines.extend(["", "## Bounded recovery note", read_text(recovery, MAX_RECOVERY_CHARS)])
+            lines.extend(
+                [
+                    "",
+                    "## Bounded recent activity",
+                    "",
+                    "The excerpt below is activity context, not proof of progress and not a replacement for the task spine.",
+                    "",
+                    recovery_activity_excerpt(recovery),
+                ]
+            )
     return "\n".join(lines).strip() + "\n"
 
 
-def prompt_from_event(event: dict[str, Any]) -> str:
+def prompt_from_event(
+    event: dict[str, Any],
+    recovery_context: dict[str, Any] | None = None,
+) -> str:
     for key in ("prompt", "user_prompt", "content"):
         value = event.get(key)
         if isinstance(value, str) and value.strip():
             return value
     transcript = event.get("transcript_path")
     if transcript:
-        messages, _ = extract_recovery(Path(str(transcript)).expanduser())
-        for role, text in reversed(messages):
+        context = recovery_context or extract_recovery_context(Path(str(transcript)).expanduser())
+        for role, text in reversed(context["messages"]):
             if role == "user":
                 return text
     return ""
@@ -793,15 +1694,50 @@ def run_hook() -> int:
     elif name == "SessionStart":
         paths = ensure_workspace(cwd)
         ingest_runtime(paths, cwd, latest_recovery(paths, event.get("session_id")), session_id=safe_session_id(event.get("session_id")))
+        if event.get("transcript_path"):
+            transcript = Path(str(event.get("transcript_path"))).expanduser()
+            transcript_context = extract_recovery_context(
+                transcript,
+                max_bytes=MAX_TRANSCRIPT_TAIL_BYTES,
+                fallback_goal=cached_transcript_goal(paths, transcript),
+                recover_missing_goal=True,
+            )
+            write_transcript_context_cache(paths, transcript, transcript_context)
+        else:
+            transcript_context = {"active_goal": None}
         source = event.get("source") or "startup"
         detailed = source in {"resume", "clear", "compact"}
-        context = restore_text(cwd, event.get("session_id"), full=detailed)
+        context = restore_text(
+            cwd,
+            event.get("session_id"),
+            full=detailed,
+            active_goal=transcript_context.get("active_goal"),
+        )
         if not detailed:
             context += "Use query-time continuity retrieval when prior work may matter; ignore unrelated state.\n"
         hook_output("SessionStart", context)
     elif name == "UserPromptSubmit":
-        query = prompt_from_event(event)
-        context = format_retrieval_context(search_memories(cwd, query, limit=6))
+        paths = workspace_paths(cwd)
+        if event.get("transcript_path"):
+            transcript = Path(str(event.get("transcript_path"))).expanduser()
+            transcript_context = extract_recovery_context(
+                transcript,
+                max_bytes=MAX_TRANSCRIPT_TAIL_BYTES,
+                fallback_goal=cached_transcript_goal(paths, transcript),
+                recover_missing_goal=True,
+            )
+        else:
+            transcript_context = {"messages": [], "active_goal": None}
+        query = prompt_from_event(event, transcript_context)
+        spine = build_task_spine(
+            cwd,
+            active_goal=transcript_context.get("active_goal"),
+            query=query,
+        )
+        context = format_retrieval_context(
+            search_memories(cwd, query, limit=6),
+            task_spine=spine,
+        )
         if context:
             hook_output("UserPromptSubmit", context)
     return 0
@@ -832,6 +1768,381 @@ def doctor(cwd: str | Path) -> dict[str, Any]:
         "active_index_entries": indexed,
         "project_checkpoint_candidates": [str(p) for p in project_checkpoint_candidates(Path(paths["root"]), Path(cwd).expanduser().resolve())],
     }
+
+
+def workspace_catalog() -> dict[str, dict[str, Any]]:
+    catalog: dict[str, dict[str, Any]] = {
+        "__global__": {
+            "workspace_key": "__global__",
+            "workspace_root": "Global Codex memory",
+            "updated_at": None,
+            "state_path": None,
+        }
+    }
+    directory = base_dir() / "workspaces"
+    if not directory.is_dir():
+        return catalog
+    for meta_path in sorted(directory.glob("*/workspace.json")):
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            key = str(meta["workspace_key"])
+            root = str(meta["workspace_root"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        state_path = meta_path.with_name("STATE.md")
+        catalog[key] = {
+            "workspace_key": key,
+            "workspace_root": root,
+            "updated_at": meta.get("updated_at"),
+            "state_path": str(state_path) if state_path.is_file() else None,
+        }
+    return catalog
+
+
+def graph_terms(text: str) -> set[str]:
+    sample = text[:2400].lower()
+    terms = {
+        token.strip("./:-_")
+        for token in WORD.findall(sample)
+        if len(token.strip("./:-_")) >= 4
+    }
+    terms = {
+        token
+        for token in terms
+        if token not in GRAPH_STOPWORDS and not token.isdigit() and not token.startswith("http")
+    }
+    terms.update(term for term in cjk_terms(sample) if len(term) >= 2)
+    return set(sorted(terms)[:90])
+
+
+def similarity_edges(entries: list[dict[str, Any]], per_node: int = 2) -> list[dict[str, Any]]:
+    if len(entries) < 2:
+        return []
+    tokens = {int(entry["id"]): graph_terms(f"{entry['title']}\n{entry['content']}") for entry in entries}
+    postings: dict[str, list[int]] = defaultdict(list)
+    for entry_id, terms in tokens.items():
+        for term in terms:
+            postings[term].append(entry_id)
+    max_frequency = max(8, int(len(entries) * 0.08))
+    shared: Counter[tuple[int, int]] = Counter()
+    shared_terms: dict[tuple[int, int], list[str]] = defaultdict(list)
+    for term, ids in postings.items():
+        if len(ids) < 2 or len(ids) > max_frequency:
+            continue
+        ids = sorted(ids)
+        for left_index, left in enumerate(ids):
+            for right in ids[left_index + 1 :]:
+                pair = (left, right)
+                shared[pair] += 1
+                if len(shared_terms[pair]) < 4:
+                    shared_terms[pair].append(term)
+    candidates: dict[int, list[tuple[float, int, list[str]]]] = defaultdict(list)
+    for (left, right), overlap in shared.items():
+        denominator = math.sqrt(max(1, len(tokens[left])) * max(1, len(tokens[right])))
+        score = overlap / denominator
+        if overlap < 2 or score < 0.12:
+            continue
+        candidates[left].append((score, right, shared_terms[(left, right)]))
+        candidates[right].append((score, left, shared_terms[(left, right)]))
+    selected: dict[tuple[int, int], tuple[float, list[str]]] = {}
+    for entry_id, choices in candidates.items():
+        for score, other, terms in sorted(choices, reverse=True)[:per_node]:
+            pair = tuple(sorted((entry_id, other)))
+            previous = selected.get(pair)
+            if previous is None or score > previous[0]:
+                selected[pair] = (score, terms)
+    return [
+        {
+            "source": f"memory:{left}",
+            "target": f"memory:{right}",
+            "type": "similar",
+            "weight": round(score, 3),
+            "terms": terms,
+        }
+        for (left, right), (score, terms) in sorted(selected.items())
+    ]
+
+
+def graph_payload(include_history: bool = False, include_similarity: bool = True) -> dict[str, Any]:
+    conn = connect_db(write=False)
+    if conn is None:
+        return {
+            "generated_at": utc_now(),
+            "stats": {"libraries": 2, "active_memories": 0, "historical_memories": 0},
+            "libraries": [],
+            "workspaces": [],
+            "nodes": [],
+            "edges": [],
+        }
+    try:
+        where = "" if include_history else "WHERE tombstoned=0"
+        rows = conn.execute(
+            f"""SELECT id,workspace_key,canonical_key,kind,title,content,authority,importance,
+                       observed_at,updated_at,source_uri,session_id,turn_id,supersedes_id,tombstoned
+                FROM memory_entries {where} ORDER BY observed_at DESC,id DESC"""
+        ).fetchall()
+        entries = [dict(row) for row in rows]
+        selected_ids = {int(entry["id"]) for entry in entries}
+        source_rows = conn.execute(
+            "SELECT entry_id,workspace_key,canonical_key,source_uri,observed_at FROM memory_sources"
+        ).fetchall()
+        source_links = [dict(row) for row in source_rows if int(row["entry_id"]) in selected_ids]
+        totals = conn.execute(
+            """SELECT count(*) AS total,
+                      sum(CASE WHEN tombstoned=0 THEN 1 ELSE 0 END) AS active,
+                      sum(CASE WHEN tombstoned=1 THEN 1 ELSE 0 END) AS historical
+               FROM memory_entries"""
+        ).fetchone()
+    finally:
+        conn.close()
+
+    catalog = workspace_catalog()
+    workspace_counts: Counter[str] = Counter(str(entry["workspace_key"]) for entry in entries)
+    kind_counts: Counter[str] = Counter(str(entry["kind"]) for entry in entries)
+    built_in_count = sum(
+        count for kind, count in kind_counts.items() if kind.startswith("codex_memory_")
+    )
+    continuity_count = len(entries) - built_in_count
+    memories_dir = codex_home() / "memories"
+    built_in_files = sum(1 for path in memories_dir.rglob("*") if path.is_file()) if memories_dir.is_dir() else 0
+    libraries = [
+        {
+            "id": "library:continuity",
+            "label": "Continuity Index",
+            "path": str(db_path()),
+            "entries": continuity_count,
+            "description": "Workspace checkpoints, bounded recoveries, pre-compaction snapshots, and manual memories.",
+        },
+        {
+            "id": "library:codex",
+            "label": "Codex Built-in Memory",
+            "path": str(memories_dir),
+            "entries": built_in_count,
+            "files": built_in_files,
+            "description": "Codex memory registry and condensed memory summary indexed read-only by Continuity.",
+        },
+    ]
+    nodes: list[dict[str, Any]] = [
+        {**library, "type": "library", "radius": 20 + min(18, math.sqrt(max(1, library["entries"]))) / 2}
+        for library in libraries
+    ]
+    edges: list[dict[str, Any]] = []
+    workspaces: list[dict[str, Any]] = []
+    all_workspace_keys = sorted(set(catalog) | set(workspace_counts))
+    for key in all_workspace_keys:
+        item = catalog.get(
+            key,
+            {
+                "workspace_key": key,
+                "workspace_root": f"Unknown workspace ({key})",
+                "updated_at": None,
+                "state_path": None,
+            },
+        )
+        count = int(workspace_counts.get(key, 0))
+        label = "Global Codex memory" if key == "__global__" else Path(item["workspace_root"]).name or item["workspace_root"]
+        workspace = {**item, "label": label, "entries": count}
+        workspaces.append(workspace)
+        nodes.append(
+            {
+                "id": f"workspace:{key}",
+                "type": "workspace",
+                "label": label,
+                "path": item["workspace_root"],
+                "entries": count,
+                "updated_at": item.get("updated_at"),
+                "state_path": item.get("state_path"),
+                "radius": 13 + min(12, math.sqrt(max(1, count)) / 2),
+            }
+        )
+        library_id = "library:codex" if key == "__global__" else "library:continuity"
+        edges.append(
+            {
+                "source": library_id,
+                "target": f"workspace:{key}",
+                "type": "contains",
+                "weight": max(0.25, math.log1p(count)),
+            }
+        )
+
+    for entry in entries:
+        entry_id = int(entry["id"])
+        observed = datetime.fromtimestamp(float(entry["observed_at"]), timezone.utc).isoformat()
+        updated = datetime.fromtimestamp(float(entry["updated_at"]), timezone.utc).isoformat()
+        nodes.append(
+            {
+                "id": f"memory:{entry_id}",
+                "memory_id": entry_id,
+                "type": "memory",
+                "label": str(entry["title"]),
+                "kind": str(entry["kind"]),
+                "workspace_key": str(entry["workspace_key"]),
+                "content": bounded(str(entry["content"]), 8000),
+                "authority": float(entry["authority"]),
+                "importance": float(entry["importance"]),
+                "observed_at": observed,
+                "updated_at": updated,
+                "source_uri": str(entry["source_uri"]),
+                "session_id": entry["session_id"],
+                "turn_id": entry["turn_id"],
+                "supersedes_id": entry["supersedes_id"],
+                "tombstoned": bool(entry["tombstoned"]),
+                "radius": 4.5 + min(6.5, float(entry["importance"]) / 24),
+            }
+        )
+        edges.append(
+            {
+                "source": f"workspace:{entry['workspace_key']}",
+                "target": f"memory:{entry_id}",
+                "type": "contains",
+                "weight": 0.55,
+            }
+        )
+        supersedes_id = entry["supersedes_id"]
+        if supersedes_id is not None and int(supersedes_id) in selected_ids:
+            edges.append(
+                {
+                    "source": f"memory:{entry_id}",
+                    "target": f"memory:{int(supersedes_id)}",
+                    "type": "supersedes",
+                    "weight": 1.0,
+                }
+            )
+
+    source_nodes: dict[str, dict[str, Any]] = {}
+    for link in source_links:
+        uri = str(link["source_uri"])
+        source_id = "source:" + hashlib.sha256(uri.encode()).hexdigest()[:16]
+        if source_id not in source_nodes:
+            path = Path(uri)
+            source_nodes[source_id] = {
+                "id": source_id,
+                "type": "source",
+                "label": path.name or uri,
+                "path": uri,
+                "radius": 6.5,
+            }
+        edges.append(
+            {
+                "source": source_id,
+                "target": f"memory:{int(link['entry_id'])}",
+                "type": "derived_from",
+                "weight": 0.35,
+            }
+        )
+    nodes.extend(source_nodes.values())
+    if include_similarity and not include_history:
+        edges.extend(similarity_edges(entries))
+
+    return {
+        "generated_at": utc_now(),
+        "stats": {
+            "libraries": len(libraries),
+            "managed_workspaces": len([key for key in catalog if key != "__global__"]),
+            "indexed_scopes": len([key for key, count in workspace_counts.items() if count > 0]),
+            "active_memories": int(totals["active"] or 0),
+            "historical_memories": int(totals["historical"] or 0),
+            "shown_memories": len(entries),
+            "source_files": len(source_nodes),
+            "source_links": len(source_links),
+            "similarity_edges": sum(1 for edge in edges if edge["type"] == "similar"),
+        },
+        "kind_counts": dict(sorted(kind_counts.items(), key=lambda item: (-item[1], item[0]))),
+        "libraries": libraries,
+        "workspaces": workspaces,
+        "nodes": nodes,
+        "edges": edges,
+    }
+
+
+def memory_ui_asset() -> Path | None:
+    candidates = [
+        Path(__file__).resolve().parent.parent / "assets" / "memory-graph.html",
+        base_dir() / "ui" / "memory-graph.html",
+        Path(__file__).resolve().with_name("memory-graph.html"),
+    ]
+    return next((path for path in candidates if path.is_file()), None)
+
+
+def write_graph(args: argparse.Namespace) -> int:
+    payload = graph_payload(args.history, not args.no_similarity)
+    output = json.dumps(payload, ensure_ascii=False, indent=2)
+    if args.output:
+        atomic_write(Path(args.output).expanduser(), output + "\n")
+        print(args.output)
+    else:
+        print(output)
+    return 0
+
+
+def serve_memory_ui(args: argparse.Namespace) -> int:
+    asset = memory_ui_asset()
+    if asset is None:
+        print("memory-graph.html is missing from the plugin assets directory", file=sys.stderr)
+        return 2
+    if args.host not in {"127.0.0.1", "localhost", "::1"}:
+        print("Memory Graph only binds to a loopback address.", file=sys.stderr)
+        return 2
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            parsed = urllib.parse.urlparse(self.path)
+            if parsed.path == "/api/graph":
+                query = urllib.parse.parse_qs(parsed.query)
+                history = query.get("history", ["0"])[0] == "1"
+                similarity = query.get("similarity", ["1"])[0] != "0"
+                payload = json.dumps(graph_payload(history, similarity), ensure_ascii=False).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+            if parsed.path in {"/", "/index.html"}:
+                html = asset.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(html)))
+                self.end_headers()
+                self.wfile.write(html)
+                return
+            if parsed.path == "/api/health":
+                payload = json.dumps({"ok": True, "database": str(db_path())}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+            if parsed.path == "/favicon.ico":
+                self.send_response(204)
+                self.end_headers()
+                return
+            self.send_error(404)
+
+        def log_message(self, _format: str, *_args: Any) -> None:
+            return
+
+    try:
+        server = http.server.ThreadingHTTPServer((args.host, args.port), Handler)
+    except OSError as error:
+        if args.port == 0:
+            raise
+        print(f"Port {args.port} is unavailable ({error}); choosing a free local port.", file=sys.stderr)
+        server = http.server.ThreadingHTTPServer((args.host, 0), Handler)
+    url = f"http://{args.host}:{server.server_address[1]}/"
+    print(f"Codex Continuity Memory Graph: {url}", flush=True)
+    print("Press Ctrl-C to stop. The server is loopback-only and read-only.", flush=True)
+    if not args.no_open:
+        webbrowser.open(url)
+    try:
+        server.serve_forever(poll_interval=0.4)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
 
 
 def rebuild() -> int:
@@ -930,6 +2241,14 @@ def main() -> int:
     remember_p.add_argument("--global", dest="global_scope", action="store_true")
     forget_p = sub.add_parser("forget")
     forget_p.add_argument("id", type=int)
+    graph_p = sub.add_parser("graph", help="Export the read-only memory graph as JSON")
+    graph_p.add_argument("--history", action="store_true", help="Include tombstoned historical revisions")
+    graph_p.add_argument("--no-similarity", action="store_true", help="Omit inferred shared-concept edges")
+    graph_p.add_argument("--output", help="Write JSON to this path instead of stdout")
+    ui_p = sub.add_parser("ui", help="Serve the local read-only Memory Graph UI")
+    ui_p.add_argument("--host", default="127.0.0.1")
+    ui_p.add_argument("--port", type=int, default=8767)
+    ui_p.add_argument("--no-open", action="store_true", help="Do not open the default browser")
     sub.add_parser("rebuild")
     args = parser.parse_args()
     if args.command == "hook":
@@ -955,6 +2274,10 @@ def main() -> int:
         return remember(args)
     elif args.command == "forget":
         return forget(args.id)
+    elif args.command == "graph":
+        return write_graph(args)
+    elif args.command == "ui":
+        return serve_memory_ui(args)
     elif args.command == "rebuild":
         print(rebuild())
     return 0

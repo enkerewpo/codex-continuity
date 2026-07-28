@@ -1,0 +1,959 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Codex Continuity · Memory Graph</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #03050c;
+      --panel: rgba(6, 11, 25, 0.84);
+      --panel-solid: #070c1a;
+      --panel-2: rgba(17, 25, 48, 0.88);
+      --text: #edf6ff;
+      --muted: #91a7bb;
+      --faint: #4b6174;
+      --border: rgba(127, 177, 255, 0.15);
+      --line: rgba(100, 157, 219, 0.15);
+      --accent: #55f4d0;
+      --accent-2: #5aa7ff;
+      --danger: #ff858d;
+      --shadow: 0 24px 90px rgba(0, 0, 0, 0.52);
+      --recovery: #4ef0c6;
+      --managed: #ffd072;
+      --registry: #b78cff;
+      --summary: #62b5ff;
+      --precompact: #ff9f6e;
+      --manual: #f58db2;
+      --source: #71869b;
+      --workspace: #55b8ff;
+      --library: #a887ff;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-width: 320px;
+      min-height: 100vh;
+      background:
+        radial-gradient(circle at 16% 12%, rgba(40, 123, 255, 0.13), transparent 31%),
+        radial-gradient(circle at 82% 8%, rgba(151, 91, 255, 0.12), transparent 30%),
+        radial-gradient(circle at 54% 92%, rgba(44, 241, 196, 0.055), transparent 26%),
+        var(--bg);
+      color: var(--text);
+      font: 14px/1.45 Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      overflow: hidden;
+    }
+
+    button, input, select { font: inherit; }
+    button, select, input[type="search"] {
+      color: var(--text);
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+    }
+    button { cursor: pointer; }
+    button:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
+    button:focus-visible, input:focus-visible, select:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .shell {
+      height: 100vh;
+      display: grid;
+      grid-template-rows: auto 1fr;
+    }
+
+    header {
+      position: relative;
+      z-index: 3;
+      display: grid;
+      grid-template-columns: minmax(210px, auto) 1fr auto;
+      align-items: center;
+      gap: 18px;
+      padding: 13px 18px;
+      background: rgba(5, 9, 20, 0.82);
+      border-bottom: 1px solid var(--border);
+      box-shadow: 0 1px 32px rgba(74, 133, 255, 0.08);
+      backdrop-filter: blur(24px) saturate(130%);
+    }
+
+    .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .brand-mark {
+      width: 31px;
+      height: 31px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border));
+      background: radial-gradient(circle, rgba(85, 244, 208, 0.18), rgba(81, 100, 255, 0.09));
+      color: var(--accent);
+      font-size: 17px;
+      box-shadow: 0 0 24px rgba(85, 244, 208, 0.14), inset 0 0 13px rgba(85, 244, 208, 0.08);
+    }
+    .brand-copy { min-width: 0; }
+    .eyebrow {
+      color: var(--accent);
+      font-size: 10px;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      white-space: nowrap;
+    }
+    h1 { margin: 1px 0 0; font-size: 15px; font-weight: 600; white-space: nowrap; }
+
+    .stats { display: flex; gap: 18px; justify-content: center; min-width: 0; }
+    .stat { min-width: 76px; }
+    .stat-value {
+      font-size: 17px;
+      font-weight: 680;
+      font-variant-numeric: tabular-nums;
+      background: linear-gradient(120deg, var(--text), #78c7ff 55%, #8ff6dd);
+      background-clip: text;
+      -webkit-background-clip: text;
+      color: transparent;
+    }
+    .stat-label { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; }
+    .local-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 6px 10px;
+      white-space: nowrap;
+    }
+    .pulse { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px var(--accent); }
+
+    .workspace {
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 250px minmax(360px, 1fr) 320px;
+    }
+
+    aside {
+      min-height: 0;
+      overflow: auto;
+      background: var(--panel);
+      backdrop-filter: blur(24px) saturate(125%);
+    }
+    .left { border-right: 1px solid var(--border); }
+    .right { border-left: 1px solid var(--border); }
+    .section { padding: 15px; border-bottom: 1px solid var(--border); }
+    .section:last-child { border-bottom: 0; }
+    .section-title {
+      margin: 0 0 9px;
+      color: var(--muted);
+      font-size: 10px;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+    }
+
+    .search-wrap { position: relative; }
+    input[type="search"] { width: 100%; padding: 9px 30px 9px 10px; }
+    .search-key { position: absolute; right: 9px; top: 9px; color: var(--faint); font-size: 11px; }
+
+    select { width: 100%; padding: 8px 9px; }
+    .control-stack { display: grid; gap: 9px; }
+    .control-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .control-row label { color: var(--muted); }
+    .switch { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
+    .switch input { accent-color: var(--accent); }
+
+    .legend { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 10px; }
+    .legend-item { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; min-width: 0; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; background: var(--dot); }
+    .line-key { width: 17px; height: 0; border-top: 1px solid var(--dot); opacity: 0.9; }
+    .line-key.dashed { border-top-style: dashed; }
+
+    .results { display: grid; gap: 4px; }
+    .result {
+      width: 100%;
+      padding: 8px 9px;
+      text-align: left;
+      background: transparent;
+      border-color: transparent;
+      display: grid;
+      gap: 2px;
+    }
+    .result:hover, .result.active { background: var(--panel-2); border-color: var(--border); }
+    .result-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .result-meta { color: var(--muted); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .empty { color: var(--muted); padding: 12px 2px; }
+
+    .graph-wrap {
+      position: relative;
+      min-width: 0;
+      min-height: 0;
+      overflow: hidden;
+      isolation: isolate;
+      background:
+        radial-gradient(ellipse at 52% 45%, rgba(41, 98, 202, 0.1), transparent 48%),
+        linear-gradient(rgba(91, 134, 194, 0.035) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(91, 134, 194, 0.035) 1px, transparent 1px);
+      background-size: auto, 38px 38px, 38px 38px;
+    }
+    .graph-wrap::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      pointer-events: none;
+      opacity: 0.64;
+      background-image:
+        radial-gradient(circle at 17% 23%, rgba(255,255,255,.75) 0 1px, transparent 1.25px),
+        radial-gradient(circle at 71% 62%, rgba(135,210,255,.72) 0 1px, transparent 1.35px),
+        radial-gradient(circle at 41% 78%, rgba(191,163,255,.62) 0 1px, transparent 1.25px),
+        radial-gradient(circle at 86% 18%, rgba(255,255,255,.56) 0 1px, transparent 1.2px);
+      background-size: 173px 149px, 229px 197px, 281px 241px, 337px 293px;
+    }
+    canvas { display: block; width: 100%; height: 100%; cursor: grab; }
+    canvas.dragging { cursor: grabbing; }
+    .graph-actions {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      display: flex;
+      gap: 6px;
+    }
+    .graph-actions button { padding: 7px 10px; background: var(--panel); backdrop-filter: blur(16px); box-shadow: 0 8px 28px rgba(0,0,0,.18); }
+    .graph-caption {
+      position: absolute;
+      left: 13px;
+      bottom: 12px;
+      color: var(--muted);
+      font-size: 11px;
+      padding: 6px 9px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      backdrop-filter: blur(16px);
+      box-shadow: 0 8px 30px rgba(0,0,0,.2);
+      pointer-events: none;
+    }
+    .loading {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      color: var(--muted);
+      background:
+        radial-gradient(circle at 50% 45%, rgba(88, 112, 255, .12), transparent 32%),
+        var(--bg);
+      z-index: 2;
+    }
+    .loading.hidden { display: none; }
+
+    .detail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+    .detail-type { color: var(--accent); font-size: 10px; text-transform: uppercase; letter-spacing: 0.1em; }
+    h2 { margin: 4px 0 0; font-size: 17px; line-height: 1.25; font-weight: 600; overflow-wrap: anywhere; }
+    .close-detail { padding: 5px 8px; background: transparent; }
+    .meta-grid { margin-top: 13px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .meta-item { min-width: 0; }
+    .meta-label { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; }
+    .meta-value { margin-top: 2px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+    .content {
+      margin: 0;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: color-mix(in srgb, var(--text) 88%, var(--muted));
+    }
+    .path { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+    .related-list { display: grid; gap: 6px; }
+    .related {
+      width: 100%;
+      padding: 8px;
+      text-align: left;
+      background: transparent;
+      border-color: var(--border);
+      color: var(--muted);
+    }
+    .related strong { display: block; color: var(--text); font-weight: 500; margin-bottom: 2px; }
+
+    @media (max-width: 980px) {
+      .workspace { grid-template-columns: 220px minmax(340px, 1fr); }
+      .right {
+        position: absolute;
+        z-index: 4;
+        right: 0;
+        top: 58px;
+        bottom: 0;
+        width: min(360px, 88vw);
+        box-shadow: var(--shadow);
+        transform: translateX(100%);
+        transition: transform 160ms ease;
+      }
+      .right.open { transform: translateX(0); }
+      header { grid-template-columns: auto 1fr; }
+      .local-pill { display: none; }
+    }
+
+    @media (max-width: 700px) {
+      body { overflow: auto; }
+      .shell { min-height: 100vh; height: auto; }
+      header { grid-template-columns: 1fr; gap: 10px; }
+      .stats { justify-content: flex-start; overflow-x: auto; }
+      .workspace { height: 780px; grid-template-columns: 1fr; grid-template-rows: auto minmax(500px, 1fr); }
+      .left { border-right: 0; border-bottom: 1px solid var(--border); max-height: 260px; }
+      .right { top: 0; position: fixed; }
+      .legend, .control-stack { grid-template-columns: 1fr 1fr; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header>
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">∞</div>
+        <div class="brand-copy">
+          <div class="eyebrow">Codex Continuity</div>
+          <h1>Memory Graph</h1>
+        </div>
+      </div>
+      <div class="stats" aria-label="Memory statistics">
+        <div class="stat"><div class="stat-value" id="stat-libraries">—</div><div class="stat-label">Libraries</div></div>
+        <div class="stat"><div class="stat-value" id="stat-workspaces">—</div><div class="stat-label">Workspaces</div></div>
+        <div class="stat"><div class="stat-value" id="stat-active">—</div><div class="stat-label">Active</div></div>
+        <div class="stat"><div class="stat-value" id="stat-history">—</div><div class="stat-label">History</div></div>
+      </div>
+      <div class="local-pill"><span class="pulse"></span>Local · read only</div>
+    </header>
+
+    <main class="workspace">
+      <aside class="left" aria-label="Graph controls">
+        <section class="section">
+          <div class="section-title">Find a memory</div>
+          <div class="search-wrap">
+            <input id="search" type="search" placeholder="Title, content, source…" autocomplete="off">
+            <span class="search-key">⌘K</span>
+          </div>
+        </section>
+        <section class="section">
+          <div class="section-title">Scope</div>
+          <div class="control-stack">
+            <select id="workspace-filter" aria-label="Workspace"><option value="all">All workspaces</option></select>
+            <select id="kind-filter" aria-label="Memory type"><option value="all">All memory types</option></select>
+            <div class="control-row">
+              <label class="switch"><input id="show-sources" type="checkbox" checked>Sources</label>
+              <label class="switch"><input id="show-similarity" type="checkbox" checked>Similarity</label>
+            </div>
+          </div>
+        </section>
+        <section class="section">
+          <div class="section-title">Node types</div>
+          <div class="legend" id="node-legend"></div>
+        </section>
+        <section class="section">
+          <div class="section-title">Relationships</div>
+          <div class="legend">
+            <div class="legend-item"><span class="line-key" style="--dot:var(--line)"></span>contains</div>
+            <div class="legend-item"><span class="line-key dashed" style="--dot:var(--source)"></span>derived from</div>
+            <div class="legend-item"><span class="line-key" style="--dot:var(--accent)"></span>shared concepts</div>
+            <div class="legend-item"><span class="line-key" style="--dot:var(--danger)"></span>supersedes</div>
+          </div>
+        </section>
+        <section class="section">
+          <div class="section-title" id="result-title">Recent memories</div>
+          <div class="results" id="results"></div>
+        </section>
+      </aside>
+
+      <section class="graph-wrap" aria-label="Interactive memory graph">
+        <canvas id="graph" role="img" aria-label="Cloud graph of local Codex memories and their relationships"></canvas>
+        <div class="loading" id="loading">Reading local memory index…</div>
+        <div class="graph-actions">
+          <button id="fit" type="button">Fit</button>
+          <button id="reload" type="button">Reload</button>
+        </div>
+        <div class="graph-caption" id="graph-caption">Drag to pan · scroll to zoom · click a dot to inspect</div>
+      </section>
+
+      <aside class="right" id="detail-panel" aria-label="Selected memory detail">
+        <section class="section">
+          <div class="detail-head">
+            <div>
+              <div class="detail-type" id="detail-type">Selection</div>
+              <h2 id="detail-title">Choose a dot</h2>
+            </div>
+            <button class="close-detail" id="close-detail" type="button" aria-label="Close detail">×</button>
+          </div>
+          <div class="meta-grid" id="detail-meta"></div>
+        </section>
+        <section class="section">
+          <div class="section-title">Source</div>
+          <div class="path" id="detail-source">Select a memory, workspace, source, or library.</div>
+        </section>
+        <section class="section" id="related-section" hidden>
+          <div class="section-title">Connected memories</div>
+          <div class="related-list" id="related-list"></div>
+        </section>
+        <section class="section" id="content-section" hidden>
+          <div class="section-title">Memory content</div>
+          <pre class="content" id="detail-content"></pre>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <script>
+  (() => {
+    const canvas = document.getElementById('graph');
+    const ctx = canvas.getContext('2d');
+    const loading = document.getElementById('loading');
+    const detailPanel = document.getElementById('detail-panel');
+    const search = document.getElementById('search');
+    const workspaceFilter = document.getElementById('workspace-filter');
+    const kindFilter = document.getElementById('kind-filter');
+    const showSources = document.getElementById('show-sources');
+    const showSimilarity = document.getElementById('show-similarity');
+
+    const colors = {
+      library: css('--library'), workspace: css('--workspace'), source: css('--source'),
+      recovery: css('--recovery'), managed_state: css('--managed'),
+      codex_memory_registry: css('--registry'), codex_memory_summary: css('--summary'),
+      precompact: css('--precompact'), manual: css('--manual'), project_checkpoint: css('--managed'),
+      tombstone: css('--faint'), default: css('--accent-2')
+    };
+
+    let payload = null;
+    let nodes = [];
+    let edges = [];
+    let nodeById = new Map();
+    let adjacency = new Map();
+    let selected = null;
+    let selectedNeighborhood = new Set();
+    let hovered = null;
+    let draggingNode = null;
+    let panning = false;
+    let lastPointer = null;
+    let camera = { x: 0, y: 0, scale: 1 };
+    let frame = 0;
+    let visibleNodes = [];
+    let visibleEdges = [];
+
+    function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+    function compact(value) { return new Intl.NumberFormat('en', { notation: value >= 1000 ? 'compact' : 'standard' }).format(value); }
+    function nodeColor(node) { return node.tombstoned ? colors.tombstone : (colors[node.kind] || colors[node.type] || colors.default); }
+    function hash(value) {
+      let result = 2166136261;
+      for (let i = 0; i < value.length; i++) result = Math.imul(result ^ value.charCodeAt(i), 16777619);
+      return result >>> 0;
+    }
+    function labelOf(path) { return String(path || '').split('/').filter(Boolean).pop() || String(path || ''); }
+    function kindLabel(kind) {
+      return ({ recovery: 'Recovery', managed_state: 'Managed state', codex_memory_registry: 'Codex registry',
+        codex_memory_summary: 'Memory summary', precompact: 'Pre-compact', manual: 'Manual',
+        project_checkpoint: 'Project checkpoint' })[kind] || kind?.replaceAll('_', ' ') || 'Memory';
+    }
+
+    async function loadGraph() {
+      loading.classList.remove('hidden');
+      try {
+        const response = await fetch('/api/graph', { cache: 'no-store' });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        payload = await response.json();
+        hydrate(payload);
+        loading.classList.add('hidden');
+      } catch (error) {
+        loading.textContent = `Could not read the local memory graph: ${error.message}`;
+      }
+    }
+
+    function hydrate(data) {
+      nodes = data.nodes.map((node) => ({ ...node, x: 0, y: 0, vx: 0, vy: 0, visible: true }));
+      nodeById = new Map(nodes.map((node) => [node.id, node]));
+      edges = data.edges.map((edge) => ({ ...edge, sourceNode: nodeById.get(edge.source), targetNode: nodeById.get(edge.target) }))
+        .filter((edge) => edge.sourceNode && edge.targetNode);
+      adjacency = new Map(nodes.map((node) => [node.id, []]));
+      for (const edge of edges) {
+        adjacency.get(edge.source)?.push({ edge, node: edge.targetNode });
+        adjacency.get(edge.target)?.push({ edge, node: edge.sourceNode });
+      }
+      seedPositions();
+      updateStats(data.stats);
+      populateFilters(data);
+      renderLegend(data.kind_counts);
+      applyFilters();
+      settleLayout(72);
+      fitGraph(false);
+      schedule();
+    }
+
+    function seedPositions() {
+      const workspaceNodes = nodes.filter((node) => node.type === 'workspace');
+      const count = Math.max(1, workspaceNodes.length);
+      const workspacePositions = new Map();
+      workspaceNodes.forEach((node, index) => {
+        const angle = (Math.PI * 2 * index / count) - Math.PI / 2;
+        const radius = count <= 3 ? 240 : 330;
+        node.x = Math.cos(angle) * radius;
+        node.y = Math.sin(angle) * radius;
+        workspacePositions.set(node.id.replace('workspace:', ''), { x: node.x, y: node.y });
+      });
+      for (const node of nodes) {
+        if (node.type === 'workspace') continue;
+        const seed = hash(node.id);
+        const workspace = workspacePositions.get(node.workspace_key) || { x: 0, y: 0 };
+        const angle = ((seed % 10000) / 10000) * Math.PI * 2;
+        const radius = node.type === 'library' ? 40 : 35 + ((seed >>> 8) % 190);
+        node.x = workspace.x + Math.cos(angle) * radius;
+        node.y = workspace.y + Math.sin(angle) * radius;
+      }
+      const continuity = nodeById.get('library:continuity');
+      const codex = nodeById.get('library:codex');
+      if (continuity) { continuity.x = -55; continuity.y = 0; }
+      if (codex) { codex.x = 55; codex.y = 0; }
+    }
+
+    function updateStats(stats) {
+      document.getElementById('stat-libraries').textContent = compact(stats.libraries);
+      document.getElementById('stat-workspaces').textContent = compact(stats.managed_workspaces);
+      document.getElementById('stat-active').textContent = compact(stats.active_memories);
+      document.getElementById('stat-history').textContent = compact(stats.historical_memories);
+      document.getElementById('graph-caption').textContent = `${compact(stats.shown_memories)} memories · ${compact(stats.source_files)} sources · drag to pan · scroll to zoom`;
+    }
+
+    function populateFilters(data) {
+      workspaceFilter.innerHTML = '<option value="all">All workspaces</option>';
+      for (const workspace of data.workspaces.sort((a, b) => b.entries - a.entries)) {
+        const option = document.createElement('option');
+        option.value = workspace.workspace_key;
+        option.textContent = `${workspace.label} (${workspace.entries})`;
+        workspaceFilter.append(option);
+      }
+      kindFilter.innerHTML = '<option value="all">All memory types</option>';
+      for (const [kind, count] of Object.entries(data.kind_counts)) {
+        const option = document.createElement('option');
+        option.value = kind;
+        option.textContent = `${kindLabel(kind)} (${count})`;
+        kindFilter.append(option);
+      }
+    }
+
+    function renderLegend(kindCounts) {
+      const legend = document.getElementById('node-legend');
+      const items = [
+        ['library', 'Library'], ['workspace', 'Workspace'], ['source', 'Source'],
+        ...Object.keys(kindCounts).map((kind) => [kind, kindLabel(kind)])
+      ];
+      legend.replaceChildren(...items.map(([kind, label]) => {
+        const item = document.createElement('div');
+        item.className = 'legend-item';
+        const dot = document.createElement('span');
+        dot.className = 'dot';
+        dot.style.setProperty('--dot', colors[kind] || colors.default);
+        item.append(dot, document.createTextNode(label));
+        return item;
+      }));
+    }
+
+    function applyFilters() {
+      const query = search.value.trim().toLowerCase();
+      const workspace = workspaceFilter.value;
+      const kind = kindFilter.value;
+      const matchingMemoryIds = new Set();
+      for (const node of nodes) {
+        if (node.type !== 'memory') continue;
+        const haystack = `${node.label}\n${node.content || ''}\n${node.source_uri || ''}`.toLowerCase();
+        const matches = (!query || haystack.includes(query)) && (workspace === 'all' || node.workspace_key === workspace) && (kind === 'all' || node.kind === kind);
+        node.visible = matches;
+        if (matches) matchingMemoryIds.add(node.id);
+      }
+      const connectedSources = new Set();
+      const connectedWorkspaces = new Set();
+      const connectedLibraries = new Set();
+      for (const edge of edges) {
+        if (matchingMemoryIds.has(edge.source) || matchingMemoryIds.has(edge.target)) {
+          const other = matchingMemoryIds.has(edge.source) ? edge.targetNode : edge.sourceNode;
+          if (other.type === 'source') connectedSources.add(other.id);
+          if (other.type === 'workspace') connectedWorkspaces.add(other.id);
+        }
+      }
+      for (const node of nodes) {
+        if (node.type === 'source') node.visible = showSources.checked && connectedSources.has(node.id);
+        if (node.type === 'workspace') {
+          const scopeMatch = workspace === 'all' || node.id === `workspace:${workspace}`;
+          node.visible = scopeMatch && (!query || connectedWorkspaces.has(node.id));
+          if (node.visible) connectedLibraries.add(node.id === 'workspace:__global__' ? 'library:codex' : 'library:continuity');
+        }
+        if (node.type === 'library') node.visible = connectedLibraries.has(node.id) || (!query && workspace === 'all');
+      }
+      visibleNodes = nodes.filter((node) => node.visible);
+      visibleEdges = edges.filter((edge) => edge.sourceNode.visible && edge.targetNode.visible && (edge.type !== 'similar' || showSimilarity.checked));
+      if (selected && !selected.visible) clearSelection();
+      renderResults(query);
+      schedule();
+    }
+
+    function renderResults(query) {
+      const resultTitle = document.getElementById('result-title');
+      const resultBox = document.getElementById('results');
+      resultTitle.textContent = query ? 'Matches' : 'Recent memories';
+      const matches = nodes.filter((node) => node.type === 'memory' && node.visible).slice().sort((a, b) => String(b.observed_at).localeCompare(String(a.observed_at))).slice(0, 40);
+      if (!matches.length) {
+        resultBox.innerHTML = '<div class="empty">No memories match this view.</div>';
+        return;
+      }
+      resultBox.replaceChildren(...matches.map((node) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = `result${selected?.id === node.id ? ' active' : ''}`;
+        const title = document.createElement('span');
+        title.className = 'result-title';
+        title.textContent = node.label;
+        const meta = document.createElement('span');
+        meta.className = 'result-meta';
+        meta.textContent = `${kindLabel(node.kind)} · ${labelOf(node.source_uri)}`;
+        button.append(title, meta);
+        button.addEventListener('click', () => focusNode(node));
+        return button;
+      }));
+    }
+
+    function settleLayout(iterations) {
+      for (let index = 0; index < iterations; index++) physicsStep();
+      for (const node of nodes) { node.vx = 0; node.vy = 0; }
+    }
+
+    function physicsStep() {
+      if (!visibleNodes.length) return;
+      const grid = new Map();
+      const cell = 62;
+      for (const node of visibleNodes) {
+        const key = `${Math.floor(node.x / cell)},${Math.floor(node.y / cell)}`;
+        if (!grid.has(key)) grid.set(key, []);
+        grid.get(key).push(node);
+      }
+      for (const node of visibleNodes) {
+        const gx = Math.floor(node.x / cell), gy = Math.floor(node.y / cell);
+        for (let ox = -1; ox <= 1; ox++) for (let oy = -1; oy <= 1; oy++) {
+          for (const other of grid.get(`${gx + ox},${gy + oy}`) || []) {
+            if (other === node) continue;
+            let dx = node.x - other.x, dy = node.y - other.y;
+            const distance2 = dx * dx + dy * dy + 0.01;
+            if (distance2 > 5200) continue;
+            const force = Math.min(2.4, 105 / distance2);
+            node.vx += dx * force;
+            node.vy += dy * force;
+          }
+        }
+      }
+      for (const edge of visibleEdges) {
+        const a = edge.sourceNode, b = edge.targetNode;
+        let dx = b.x - a.x, dy = b.y - a.y;
+        const distance = Math.sqrt(dx * dx + dy * dy) || 1;
+        const target = edge.type === 'contains' ? (a.type === 'library' ? 145 : 115) : edge.type === 'derived_from' ? 78 : edge.type === 'supersedes' ? 52 : 72;
+        const strength = edge.type === 'similar' ? 0.0025 : edge.type === 'derived_from' ? 0.004 : 0.006;
+        const force = (distance - target) * strength;
+        dx /= distance; dy /= distance;
+        a.vx += dx * force; a.vy += dy * force;
+        b.vx -= dx * force; b.vy -= dy * force;
+      }
+      for (const node of visibleNodes) {
+        const centerForce = node.type === 'library' ? 0.007 : 0.0012;
+        node.vx += -node.x * centerForce;
+        node.vy += -node.y * centerForce;
+        node.vx *= 0.82; node.vy *= 0.82;
+        if (node !== draggingNode) { node.x += node.vx; node.y += node.vy; }
+      }
+    }
+
+    function resize() {
+      const rect = canvas.getBoundingClientRect();
+      const ratio = Math.min(2, window.devicePixelRatio || 1);
+      canvas.width = Math.max(1, Math.round(rect.width * ratio));
+      canvas.height = Math.max(1, Math.round(rect.height * ratio));
+      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+      schedule();
+    }
+
+    function draw() {
+      frame = 0;
+      const rect = canvas.getBoundingClientRect();
+      ctx.clearRect(0, 0, rect.width, rect.height);
+      ctx.save();
+      ctx.translate(rect.width / 2 + camera.x, rect.height / 2 + camera.y);
+      ctx.scale(camera.scale, camera.scale);
+      drawClusterHalos();
+      for (const edge of visibleEdges) drawEdge(edge);
+      const ordered = visibleNodes.slice().sort((a, b) => (a === selected ? 1 : 0) - (b === selected ? 1 : 0));
+      for (const node of ordered) drawNode(node);
+      ctx.restore();
+    }
+
+    function drawClusterHalos() {
+      for (const workspace of visibleNodes.filter((node) => node.type === 'workspace')) {
+        const members = visibleNodes.filter((node) => node.type === 'memory' && node.workspace_key === workspace.workspace_key);
+        if (!members.length) continue;
+        const reach = Math.min(270, Math.max(92, ...members.map((node) => Math.hypot(node.x - workspace.x, node.y - workspace.y) + 18)));
+        const glow = ctx.createRadialGradient(workspace.x, workspace.y, 2, workspace.x, workspace.y, reach);
+        glow.addColorStop(0, colorAlpha(nodeColor(workspace), selected && !selectedNeighborhood.has(workspace.id) ? 0.025 : 0.075));
+        glow.addColorStop(0.55, colorAlpha(nodeColor(workspace), selected && !selectedNeighborhood.has(workspace.id) ? 0.012 : 0.03));
+        glow.addColorStop(1, colorAlpha(nodeColor(workspace), 0));
+        ctx.beginPath();
+        ctx.arc(workspace.x, workspace.y, reach, 0, Math.PI * 2);
+        ctx.fillStyle = glow;
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(workspace.x, workspace.y, reach * 0.74, 0, Math.PI * 2);
+        ctx.strokeStyle = colorAlpha(nodeColor(workspace), selected && !selectedNeighborhood.has(workspace.id) ? 0.025 : 0.08);
+        ctx.lineWidth = 0.6 / camera.scale;
+        ctx.stroke();
+      }
+    }
+
+    function drawEdge(edge) {
+      const { sourceNode: a, targetNode: b } = edge;
+      const incident = !selected || a === selected || b === selected;
+      ctx.save();
+      ctx.globalAlpha = selected ? (incident ? 1 : 0.12) : 1;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
+      if (edge.type === 'similar') { ctx.strokeStyle = colorAlpha(css('--accent'), incident && selected ? 0.68 : 0.23); ctx.lineWidth = (incident && selected ? 1.3 : 0.7) / camera.scale; ctx.setLineDash([]); }
+      else if (edge.type === 'supersedes') { ctx.strokeStyle = colorAlpha(css('--danger'), 0.55); ctx.lineWidth = 1.2 / camera.scale; ctx.setLineDash([]); }
+      else if (edge.type === 'derived_from') { ctx.strokeStyle = colorAlpha(colors.source, incident && selected ? 0.7 : 0.3); ctx.lineWidth = (incident && selected ? 1.2 : 0.7) / camera.scale; ctx.setLineDash([3 / camera.scale, 4 / camera.scale]); }
+      else { ctx.strokeStyle = incident && selected ? colorAlpha(css('--workspace'), 0.7) : css('--line'); ctx.lineWidth = (incident && selected ? 1.25 : 0.7) / camera.scale; ctx.setLineDash([]); }
+      if (incident && selected) { ctx.shadowColor = nodeColor(selected); ctx.shadowBlur = 8 / camera.scale; }
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+
+    function drawNode(node) {
+      const color = nodeColor(node);
+      const radius = node.radius || 5;
+      const active = node === selected || node === hovered;
+      const related = !selected || selectedNeighborhood.has(node.id);
+      ctx.save();
+      ctx.globalAlpha = related ? 1 : 0.16;
+      if (active) {
+        ctx.beginPath(); ctx.arc(node.x, node.y, radius + 8 / camera.scale, 0, Math.PI * 2);
+        ctx.fillStyle = colorAlpha(color, node === selected ? 0.2 : 0.12); ctx.fill();
+      }
+      ctx.beginPath();
+      nodePath(node, radius);
+      ctx.fillStyle = node.tombstoned ? colorAlpha(color, 0.42) : color;
+      if (active || node.type === 'library' || node.type === 'workspace') {
+        ctx.shadowColor = color;
+        ctx.shadowBlur = (active ? 18 : node.type === 'library' ? 13 : 9) / camera.scale;
+      }
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      if (node.type === 'library') {
+        ctx.beginPath(); ctx.arc(node.x, node.y, radius + 4 / camera.scale, 0, Math.PI * 2);
+        ctx.lineWidth = 1.2 / camera.scale; ctx.strokeStyle = colorAlpha(color, 0.58); ctx.stroke();
+        ctx.beginPath(); ctx.arc(node.x, node.y, Math.max(1, radius * 0.38), 0, Math.PI * 2);
+        ctx.fillStyle = css('--bg'); ctx.fill();
+      } else if (node.type === 'workspace' || active) {
+        ctx.beginPath(); nodePath(node, radius);
+        ctx.lineWidth = 1 / camera.scale;
+        ctx.strokeStyle = colorAlpha(css('--text'), active ? 0.84 : 0.45);
+        ctx.stroke();
+      }
+      if ((node.type === 'library' || node.type === 'workspace' || active) && camera.scale > 0.42) {
+        ctx.font = `${active ? 650 : 560} ${Math.max(10, 11 / camera.scale)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+        ctx.shadowColor = css('--bg'); ctx.shadowBlur = 5 / camera.scale;
+        ctx.fillStyle = css('--text');
+        const label = node.label.length > 46 ? `${node.label.slice(0, 43)}…` : node.label;
+        ctx.fillText(label, node.x, node.y + radius + 5 / camera.scale);
+      }
+      ctx.restore();
+    }
+
+    function nodePath(node, radius) {
+      if (node.type === 'workspace') {
+        for (let index = 0; index < 6; index++) {
+          const angle = Math.PI / 6 + index * Math.PI / 3;
+          const x = node.x + Math.cos(angle) * radius;
+          const y = node.y + Math.sin(angle) * radius;
+          if (index === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+      } else if (node.type === 'source') {
+        ctx.moveTo(node.x, node.y - radius);
+        ctx.lineTo(node.x + radius, node.y);
+        ctx.lineTo(node.x, node.y + radius);
+        ctx.lineTo(node.x - radius, node.y);
+        ctx.closePath();
+      } else {
+        ctx.arc(node.x, node.y, radius, 0, Math.PI * 2);
+      }
+    }
+
+    function colorAlpha(color, alpha) {
+      if (color.startsWith('#')) {
+        const value = color.slice(1);
+        const full = value.length === 3 ? value.split('').map((c) => c + c).join('') : value;
+        const number = Number.parseInt(full, 16);
+        return `rgba(${(number >> 16) & 255}, ${(number >> 8) & 255}, ${number & 255}, ${alpha})`;
+      }
+      return color;
+    }
+
+    function schedule() { if (!frame) frame = requestAnimationFrame(draw); }
+
+    function worldPoint(event) {
+      const rect = canvas.getBoundingClientRect();
+      return {
+        x: (event.clientX - rect.left - rect.width / 2 - camera.x) / camera.scale,
+        y: (event.clientY - rect.top - rect.height / 2 - camera.y) / camera.scale
+      };
+    }
+
+    function findNode(event) {
+      const point = worldPoint(event);
+      let best = null, bestDistance = Infinity;
+      for (const node of visibleNodes) {
+        const dx = node.x - point.x, dy = node.y - point.y;
+        const distance = Math.sqrt(dx * dx + dy * dy);
+        if (distance <= (node.radius || 5) + 7 / camera.scale && distance < bestDistance) { best = node; bestDistance = distance; }
+      }
+      return best;
+    }
+
+    function focusNode(node) {
+      if (!node) return;
+      selectNode(node);
+      camera.x = -node.x * camera.scale;
+      camera.y = -node.y * camera.scale;
+      schedule();
+    }
+
+    function selectNode(node) {
+      if (!node) return;
+      selected = node;
+      selectedNeighborhood = new Set([node.id, ...(adjacency.get(node.id) || []).map(({ node: other }) => other.id)]);
+      detailPanel.classList.add('open');
+      document.getElementById('detail-type').textContent = node.type === 'memory' ? kindLabel(node.kind) : node.type;
+      document.getElementById('detail-title').textContent = node.label;
+      const meta = [];
+      if (node.type === 'memory') {
+        meta.push(['ID', `#${node.memory_id}`], ['Authority', node.authority], ['Importance', node.importance], ['Observed', formatDate(node.observed_at)]);
+        if (node.supersedes_id) meta.push(['Supersedes', `#${node.supersedes_id}`]);
+      } else if (node.entries != null) {
+        meta.push(['Entries', compact(node.entries)]);
+      }
+      if (node.type === 'workspace' && node.state_path) meta.push(['Checkpoint', 'STATE.md']);
+      document.getElementById('detail-meta').replaceChildren(...meta.map(([label, value]) => {
+        const item = document.createElement('div'); item.className = 'meta-item';
+        const labelNode = document.createElement('div'); labelNode.className = 'meta-label'; labelNode.textContent = label;
+        const valueNode = document.createElement('div'); valueNode.className = 'meta-value'; valueNode.textContent = value;
+        item.append(labelNode, valueNode); return item;
+      }));
+      document.getElementById('detail-source').textContent = node.source_uri || node.path || node.state_path || 'Local memory index';
+      const contentSection = document.getElementById('content-section');
+      contentSection.hidden = !node.content;
+      document.getElementById('detail-content').textContent = node.content || '';
+      renderRelated(node);
+      renderResults(search.value.trim().toLowerCase());
+      schedule();
+    }
+
+    function clearSelection() {
+      selected = null;
+      selectedNeighborhood = new Set();
+      detailPanel.classList.remove('open');
+      renderResults(search.value.trim().toLowerCase());
+      schedule();
+    }
+
+    function renderRelated(node) {
+      const section = document.getElementById('related-section');
+      const list = document.getElementById('related-list');
+      const related = (adjacency.get(node.id) || []).filter(({ node: other, edge }) => other.type === 'memory' && other.visible && edge.type !== 'contains').slice().sort((a, b) => (b.edge.weight || 0) - (a.edge.weight || 0)).slice(0, 12);
+      section.hidden = related.length === 0;
+      list.replaceChildren(...related.map(({ node: other, edge }) => {
+        const button = document.createElement('button'); button.type = 'button'; button.className = 'related';
+        const strong = document.createElement('strong'); strong.textContent = other.label;
+        const detail = document.createElement('span');
+        detail.textContent = edge.type === 'similar' ? `Shared concepts: ${(edge.terms || []).join(', ')}` : edge.type.replaceAll('_', ' ');
+        button.append(strong, detail); button.addEventListener('click', () => focusNode(other)); return button;
+      }));
+    }
+
+    function formatDate(value) {
+      if (!value) return '—';
+      try { return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)); }
+      catch { return value; }
+    }
+
+    function fitGraph(animate = true) {
+      if (!visibleNodes.length) return;
+      const xs = visibleNodes.map((node) => node.x), ys = visibleNodes.map((node) => node.y);
+      const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+      const rect = canvas.getBoundingClientRect();
+      const scale = Math.min(1.2, Math.max(0.18, Math.min((rect.width - 90) / Math.max(100, maxX - minX), (rect.height - 90) / Math.max(100, maxY - minY))));
+      const target = { scale, x: -((minX + maxX) / 2) * scale, y: -((minY + maxY) / 2) * scale };
+      if (!animate) { camera = target; schedule(); return; }
+      const start = { ...camera }, started = performance.now();
+      function step(now) {
+        const t = Math.min(1, (now - started) / 220); const eased = 1 - Math.pow(1 - t, 3);
+        camera.scale = start.scale + (target.scale - start.scale) * eased;
+        camera.x = start.x + (target.x - start.x) * eased; camera.y = start.y + (target.y - start.y) * eased;
+        schedule(); if (t < 1) requestAnimationFrame(step);
+      }
+      requestAnimationFrame(step);
+    }
+
+    canvas.addEventListener('pointerdown', (event) => {
+      canvas.setPointerCapture(event.pointerId);
+      lastPointer = { x: event.clientX, y: event.clientY };
+      draggingNode = findNode(event);
+      panning = !draggingNode;
+      canvas.classList.add('dragging');
+      if (draggingNode) selectNode(draggingNode);
+    });
+    canvas.addEventListener('pointermove', (event) => {
+      if (draggingNode) {
+        const point = worldPoint(event); draggingNode.x = point.x; draggingNode.y = point.y; draggingNode.vx = 0; draggingNode.vy = 0;
+      } else if (panning && lastPointer) {
+        camera.x += event.clientX - lastPointer.x; camera.y += event.clientY - lastPointer.y;
+      } else {
+        hovered = findNode(event);
+      }
+      lastPointer = { x: event.clientX, y: event.clientY }; schedule();
+    });
+    canvas.addEventListener('pointerup', (event) => {
+      if (draggingNode) selectNode(draggingNode);
+      draggingNode = null; panning = false; lastPointer = null; canvas.classList.remove('dragging');
+      try { canvas.releasePointerCapture(event.pointerId); } catch {}
+    });
+    canvas.addEventListener('pointerleave', () => { if (!panning && !draggingNode) { hovered = null; schedule(); } });
+    canvas.addEventListener('wheel', (event) => {
+      event.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const px = event.clientX - rect.left - rect.width / 2, py = event.clientY - rect.top - rect.height / 2;
+      const oldScale = camera.scale;
+      const nextScale = Math.min(3.5, Math.max(0.12, oldScale * Math.exp(-event.deltaY * 0.0012)));
+      const worldX = (px - camera.x) / oldScale, worldY = (py - camera.y) / oldScale;
+      camera.scale = nextScale; camera.x = px - worldX * nextScale; camera.y = py - worldY * nextScale;
+      schedule();
+    }, { passive: false });
+
+    let searchTimer = null;
+    search.addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(applyFilters, 90); });
+    workspaceFilter.addEventListener('change', applyFilters);
+    kindFilter.addEventListener('change', applyFilters);
+    showSources.addEventListener('change', applyFilters);
+    showSimilarity.addEventListener('change', applyFilters);
+    document.getElementById('fit').addEventListener('click', () => fitGraph());
+    document.getElementById('reload').addEventListener('click', loadGraph);
+    document.getElementById('close-detail').addEventListener('click', clearSelection);
+    window.addEventListener('keydown', (event) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); search.focus(); }
+      if (event.key === 'Escape') { search.value = ''; clearSelection(); applyFilters(); }
+    });
+    new ResizeObserver(resize).observe(canvas);
+    loadGraph();
+  })();
+  </script>
+</body>
+</html>

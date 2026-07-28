@@ -5,7 +5,9 @@ than narrative.
 Use exactly these headings:
 
 ## Objective and done criteria
+## Current milestone and required deliverables
 ## Current verified state
+## Mainline progress since the previous checkpoint
 ## User constraints and decisions
 ## Completed actions - do not repeat
 ## Failed approaches and traps - do not retry unchanged
@@ -19,5 +21,10 @@ and user corrections when they affect future action. Name the authoritative
 checkpoint file and instruct the next instance to read it and run a focused
 `codex-continuity search` before repeating prior work. Do not
 promote guesses into facts. Mark stale or unverified information explicitly.
+If recent activity changed no required deliverable or authoritative evidence,
+write `MAINLINE_PROGRESS_NONE_DETECTED`; never present title edits, repeated
+constraint discussion, token use, or elapsed time as progress. Keep negative
+constraints as guardrails around the exact next action rather than turning
+them into the next task.
 Prefer concise bullets; omit routine chatter and raw output that has no future
 decision value.

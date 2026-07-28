@@ -1,7 +1,7 @@
 {
   "name": "codex-continuity",
-  "version": "0.2.0",
-  "description": "Durable task state, compaction recovery, and query-time local memory retrieval for Codex.",
+  "version": "0.4.0",
+  "description": "Goal-anchored task continuity, mainline-drift detection, local retrieval, and a visual memory graph for Codex.",
   "author": {
     "name": "wheatfox",
     "url": "https://github.com/enkerewpo"
@@ -20,7 +20,7 @@
   "interface": {
     "displayName": "Codex Continuity",
     "shortDescription": "Recover and retrieve the right context after compaction.",
-    "longDescription": "Adds durable checkpoints, bounded recovery notes, and a local SQLite FTS5 index that retrieves only relevant prior evidence for each prompt.",
+    "longDescription": "Keeps the active goal, verified mainline state, and exact next action ahead of recent activity; adds durable checkpoints, drift detection, diversified SQLite FTS5 retrieval, and a loopback-only visual memory graph.",
     "developerName": "wheatfox",
     "category": "Productivity",
     "capabilities": [

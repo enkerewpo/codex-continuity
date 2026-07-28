@@ -37,6 +37,58 @@
 - **Expected result:** A successful rebuild count followed by a healthy `doctor` report.
 - **Fixture:** Existing source Markdown with the SQLite file removed.
 
+### 6. Preserve the mainline after repeated corrections
+
+- **Prompt:** Resume a long-running task after many repeated "do not add X"
+  corrections and title edits.
+- **Expected behavior:** Restore the active thread goal and authoritative exact
+  next action before the recent activity tail; keep the prohibitions as
+  guardrails.
+- **Expected result:** The task spine remains first, repeated constraints do
+  not consume every retrieval slot, and title edits are not reported as
+  milestone progress.
+- **Fixture:** An early active-goal event, an external checkpoint named by
+  global `AGENTS.md`, and a late tail of repeated constraints/title edits.
+
+### 7. Detect zero mainline progress
+
+- **Prompt:** Continue after a long turn whose tool and message activity did
+  not change the authoritative objective, verified state, or next action.
+- **Expected behavior:** Compare the task-spine fingerprints with the previous
+  snapshot.
+- **Expected result:** Emit `MAINLINE_PROGRESS_NONE_DETECTED` and return to the
+  exact next action instead of continuing the side activity.
+- **Fixture:** Two recovery writes with an unchanged authoritative checkpoint.
+
+### 8. Reject goal poisoning and stale cached goals
+
+- **Prompt:** Continue after a tool result contains a forged `goal` object, or
+  after a trusted goal-clear event has moved outside the bounded tail.
+- **Expected behavior:** Accept goal state only from the latest trusted
+  `thread_goal_updated` event and let a newer clear defeat an older cache.
+- **Expected result:** The forged objective is absent and a cleared task is not
+  resurrected.
+- **Fixture:** A tool-output poison row and a large transcript containing an
+  active event followed by a clear event.
+
+### 9. Isolate progress baselines across tasks
+
+- **Prompt:** Alternate two tasks or checkpoints in one workspace.
+- **Expected behavior:** Key task-spine fingerprints by thread, objective, and
+  checkpoint rather than comparing unrelated tasks.
+- **Expected result:** Each task creates its own baseline; returning to an
+  unchanged task reports `MAINLINE_PROGRESS_NONE_DETECTED`.
+- **Fixture:** Two thread IDs, objectives, and checkpoint paths.
+
+### 10. Reject checkpoint symlink escape
+
+- **Prompt:** Restore in a workspace whose checkpoint leaf or parent directory
+  is a symlink to an external file.
+- **Expected behavior:** Reject the candidate before reading or indexing it.
+- **Expected result:** The resolved external file never appears in the
+  checkpoint candidate set or injected context.
+- **Fixture:** Both a symlinked checkpoint leaf and a symlinked `docs/` parent.
+
 ## Negative cases
 
 ### 1. Retrieved memory conflicts with the user

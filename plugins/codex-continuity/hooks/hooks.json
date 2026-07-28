@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/bin/sh -c 'target=\"${CODEX_HOME:-$HOME/.codex}/continuity/bin/continuity.py\"; src=\"$PLUGIN_ROOT/skills/codex-continuity/scripts/continuity.py\"; mkdir -p \"$(dirname \"$target\")\"; if [ -f \"$src\" ] && { [ ! -f \"$target\" ] || ! cmp -s \"$src\" \"$target\"; }; then cp \"$src\" \"$target\" && chmod 600 \"$target\"; fi; exec /usr/bin/python3 \"$target\" hook'",
+            "command": "/bin/sh -c 'target=\"${CODEX_HOME:-$HOME/.codex}/continuity/bin/continuity.py\"; ui_target=\"${CODEX_HOME:-$HOME/.codex}/continuity/ui/memory-graph.html\"; src=\"$PLUGIN_ROOT/skills/codex-continuity/scripts/continuity.py\"; ui_src=\"$PLUGIN_ROOT/skills/codex-continuity/assets/memory-graph.html\"; mkdir -p \"$(dirname \"$target\")\" \"$(dirname \"$ui_target\")\"; if [ -f \"$src\" ] && { [ ! -f \"$target\" ] || ! cmp -s \"$src\" \"$target\"; }; then cp \"$src\" \"$target\" && chmod 600 \"$target\"; fi; if [ -f \"$ui_src\" ] && { [ ! -f \"$ui_target\" ] || ! cmp -s \"$ui_src\" \"$ui_target\"; }; then cp \"$ui_src\" \"$ui_target\" && chmod 600 \"$ui_target\"; fi; exec /usr/bin/python3 \"$target\" hook'",
             "timeout": 20,
             "statusMessage": "Restoring durable task state"
           }
@@ -19,7 +19,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/bin/sh -c 'target=\"${CODEX_HOME:-$HOME/.codex}/continuity/bin/continuity.py\"; src=\"$PLUGIN_ROOT/skills/codex-continuity/scripts/continuity.py\"; mkdir -p \"$(dirname \"$target\")\"; if [ -f \"$src\" ] && { [ ! -f \"$target\" ] || ! cmp -s \"$src\" \"$target\"; }; then cp \"$src\" \"$target\" && chmod 600 \"$target\"; fi; exec /usr/bin/python3 \"$target\" hook'",
+            "command": "/bin/sh -c 'target=\"${CODEX_HOME:-$HOME/.codex}/continuity/bin/continuity.py\"; ui_target=\"${CODEX_HOME:-$HOME/.codex}/continuity/ui/memory-graph.html\"; src=\"$PLUGIN_ROOT/skills/codex-continuity/scripts/continuity.py\"; ui_src=\"$PLUGIN_ROOT/skills/codex-continuity/assets/memory-graph.html\"; mkdir -p \"$(dirname \"$target\")\" \"$(dirname \"$ui_target\")\"; if [ -f \"$src\" ] && { [ ! -f \"$target\" ] || ! cmp -s \"$src\" \"$target\"; }; then cp \"$src\" \"$target\" && chmod 600 \"$target\"; fi; if [ -f \"$ui_src\" ] && { [ ! -f \"$ui_target\" ] || ! cmp -s \"$ui_src\" \"$ui_target\"; }; then cp \"$ui_src\" \"$ui_target\" && chmod 600 \"$ui_target\"; fi; exec /usr/bin/python3 \"$target\" hook'",
             "timeout": 20,
             "statusMessage": "Saving a pre-compaction recovery note"
           }
@@ -31,7 +31,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/bin/sh -c 'target=\"${CODEX_HOME:-$HOME/.codex}/continuity/bin/continuity.py\"; src=\"$PLUGIN_ROOT/skills/codex-continuity/scripts/continuity.py\"; mkdir -p \"$(dirname \"$target\")\"; if [ -f \"$src\" ] && { [ ! -f \"$target\" ] || ! cmp -s \"$src\" \"$target\"; }; then cp \"$src\" \"$target\" && chmod 600 \"$target\"; fi; exec /usr/bin/python3 \"$target\" hook'",
+            "command": "/bin/sh -c 'target=\"${CODEX_HOME:-$HOME/.codex}/continuity/bin/continuity.py\"; ui_target=\"${CODEX_HOME:-$HOME/.codex}/continuity/ui/memory-graph.html\"; src=\"$PLUGIN_ROOT/skills/codex-continuity/scripts/continuity.py\"; ui_src=\"$PLUGIN_ROOT/skills/codex-continuity/assets/memory-graph.html\"; mkdir -p \"$(dirname \"$target\")\" \"$(dirname \"$ui_target\")\"; if [ -f \"$src\" ] && { [ ! -f \"$target\" ] || ! cmp -s \"$src\" \"$target\"; }; then cp \"$src\" \"$target\" && chmod 600 \"$target\"; fi; if [ -f \"$ui_src\" ] && { [ ! -f \"$ui_target\" ] || ! cmp -s \"$ui_src\" \"$ui_target\"; }; then cp \"$ui_src\" \"$ui_target\" && chmod 600 \"$ui_target\"; fi; exec /usr/bin/python3 \"$target\" hook'",
             "timeout": 10,
             "statusMessage": "Retrieving relevant durable memory"
           }
@@ -43,7 +43,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/bin/sh -c 'target=\"${CODEX_HOME:-$HOME/.codex}/continuity/bin/continuity.py\"; src=\"$PLUGIN_ROOT/skills/codex-continuity/scripts/continuity.py\"; mkdir -p \"$(dirname \"$target\")\"; if [ -f \"$src\" ] && { [ ! -f \"$target\" ] || ! cmp -s \"$src\" \"$target\"; }; then cp \"$src\" \"$target\" && chmod 600 \"$target\"; fi; exec /usr/bin/python3 \"$target\" hook'",
+            "command": "/bin/sh -c 'target=\"${CODEX_HOME:-$HOME/.codex}/continuity/bin/continuity.py\"; ui_target=\"${CODEX_HOME:-$HOME/.codex}/continuity/ui/memory-graph.html\"; src=\"$PLUGIN_ROOT/skills/codex-continuity/scripts/continuity.py\"; ui_src=\"$PLUGIN_ROOT/skills/codex-continuity/assets/memory-graph.html\"; mkdir -p \"$(dirname \"$target\")\" \"$(dirname \"$ui_target\")\"; if [ -f \"$src\" ] && { [ ! -f \"$target\" ] || ! cmp -s \"$src\" \"$target\"; }; then cp \"$src\" \"$target\" && chmod 600 \"$target\"; fi; if [ -f \"$ui_src\" ] && { [ ! -f \"$ui_target\" ] || ! cmp -s \"$ui_src\" \"$ui_target\"; }; then cp \"$ui_src\" \"$ui_target\" && chmod 600 \"$ui_target\"; fi; exec /usr/bin/python3 \"$target\" hook'",
             "timeout": 20,
             "statusMessage": "Refreshing task recovery state"
           }
